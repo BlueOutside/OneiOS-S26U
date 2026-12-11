@@ -2833,7 +2833,11 @@ provisioning** surface in software under the RECOVERED wire shapes of the shippe
 (`kernel/patches/oneios-hosted/fairplay/ABI-fairplayd.md`: `IOConnectCallStructMethod` only, 209 call sites;
 21 the 552-byte in-place workhorse, 22/23 NULL-input/byref-out queries, 26 the 16-byte control op) — selector
 21 scoped identity sign (the `OFS1` blob: a self-signed, per-device certificate whose root is derived from the
-Data store's identity, bound to a caller scope label and optional request, mode byte 0 basic / 1 full); selector
+Data store's identity, bound to a caller scope label and optional request, mode byte 0 basic / 1 full); at
+fairplayd.H2's own 552-byte size the same selector carries Apple's multiplexed kernel RPC frame, whose
+operation word `arg0 = 2` (the scoped identity sign) is answered in place — the `OFS1` blob in the payload at
+offset 32, the consumed length at 544 and a success status at 548, the caller's header untouched and bound as
+the blob's request hash — instead of the `kIOReturnNotReady` an unanswered frame returned; selector
 22 device identity (the `OFP1` certificate); selector 23 hardware info (the **new** operation the
 AppleMediaServices evidence demands: a 24-byte kind-tagged record, kind in 1..20, `OHW1`, OneiOS's own kind
 allocation); selector 26 device type (the OneiOS code first-word, model prefix in the 16-byte frame); selectors

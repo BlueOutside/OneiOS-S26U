@@ -448,6 +448,13 @@ static pthread_t g_relay_thread;
 // (ABI-fairplayd.md marks them [U]), so this logs the request and answers that it has no handler for the shape
 // yet; the kernel then returns kIOReturnNotReady to the caller. The real work goes here: a handler fills `out`
 // and `*outLen` and sets `*status` to kIOReturnSuccess.
+//
+// Selector 21's 552-byte frame whose first word is 2 (the scoped identity sign) never reaches this function
+// any more: the bridge answers it in place itself, because the signature is its own per-device identity key,
+// which only the kernel holds (kernel/patches/oneios-hosted/fairplay/OneiOSFairPlay.cpp, fairplayScopedRpc).
+// A 552-byte selector-21 frame arriving HERE is therefore an operation the bridge does not implement — a
+// content-key or license exchange, which needs Apple's per-device key material — and the honest answer stays
+// kIOReturnNotReady until something in this process (sapd, CoreADI, a real FairPlay server) can answer it.
 static void
 oneios_fairplay_handle_request(uint32_t selector, const uint8_t *in, size_t len, uint8_t *out, uint32_t *outLen,
                                uint32_t *status)
