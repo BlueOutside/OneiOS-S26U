@@ -15,8 +15,11 @@
 //! message) and when the hub is closed; a killed process ends them too (its sockets close: the kernel tells the hub).
 //!
 //! Rate: the accelerometer and the gyroscope at `hz` (default 50), the magnetometer at min(hz, 25), the light on
-//! change. The legacy path offers one guest motion frame per accelerometer sample. The coalesced path bounds
-//! attempts at the configured cadence even if the hub delivers more samples.
+//! change. The rate asked for is only what SEE is asked for: the hub may run faster and deliver every sample of its
+//! own ODR (S26 Ultra, 2026-12-11: 30 Hz asked, 240 Hz physical, 229 samples a second delivered, and the
+//! magnetometer's 20 Hz honoured exactly). So the guest's motion frames are paced at `hz` on every phone: one
+//! pending frame, the newest, at most one attempt per period. Offering one frame per hub sample gave iOS 229
+//! attempts a second and it refused 12611 of 13757 in a minute.
 
 pub mod pb;
 pub mod qrtr;
@@ -83,7 +86,10 @@ pub struct Options {
     /// Which ambient_light SUID (the lookup's order); None: the first whose name and vendor do not say "rear"
     pub light_index: Option<usize>,
     pub motion: bool,
-    /// Bound delivery to hz, keeping the latest accelerometer sample while guest buffers are busy.
+    /// Kept for xnuhost's `s24-motion-coalesce=` (its rollback switch), which no longer has an effect: every phone
+    /// paces the guest's motion frames at `hz` (2026-12-11, the module's note "Rate"). Turning pacing off cannot be
+    /// offered: a hub that runs faster than `hz` (240 Hz on the S26 Ultra) then hands the guest one frame per sample,
+    /// 12611 of 13757 refused in a minute.
     pub coalesce_motion: bool,
     pub light: bool,
     pub pressure: bool,
@@ -118,8 +124,13 @@ pub struct Motion {
     pub have_mag: bool,
 }
 
-/// Keep one pending frame instead of posting every SSC event when the hub oversamples. The
-/// transport timestamp is only used for ordering; it is not assumed to share the host clock.
+/// The guest's motion cadence: one pending frame, the newest, offered at most once a period.
+/// The transport timestamp is only used for ordering; it is not assumed to share the host clock.
+///
+/// Every phone paces this way (2026-12-11). It is not a knob for how fast the hub runs: SEE answers a
+/// `sns_std_sensor_config` sample_rate per client but a shared physical sensor streams at its own ODR to
+/// everybody, so a guest offer per hub sample is an offer per 4.4 ms on an S26 Ultra (12611 of 13757 refused
+/// by the guest in a minute) while the guest is built for `sensors-hz`.
 struct MotionCadence {
     period: Duration,
     next: Option<Instant>,
@@ -406,6 +417,8 @@ struct Counts {
     frames: AtomicU64,
     dropped: AtomicU64,
     last_millilux: AtomicU64,
+    /// The floats in the light sensor's last event: 1 for a plain lux sensor, 15 for an S26's CCT stream.
+    last_light_values: AtomicU64,
     last_pascals: AtomicU64,
     last_prox_near: AtomicBool,
     last_prox_raw: AtomicU64,
@@ -430,7 +443,6 @@ pub struct Hub {
     found: Found,
     sensors: Mutex<Vec<Sensor>>,
     hz: u32,
-    coalesce_motion: bool,
     wake: OwnedFd,
     active: AtomicBool,
     stop: AtomicBool,
@@ -626,7 +638,6 @@ impl Hub {
             found,
             sensors: Mutex::new(sensors),
             hz: o.hz.clamp(5, 200),
-            coalesce_motion: o.coalesce_motion,
             wake,
             active: AtomicBool::new(true),
             stop: AtomicBool::new(false),
@@ -691,6 +702,17 @@ impl Hub {
         *lock(&ACTIVE) = None;
     }
 
+    /// The rate to ask SEE for: the target matched to the rates the hub advertises ([`sns::pick_rate`]).
+    ///
+    /// It is a request, not the rate the hub runs at. On an SM-S948B (2026-12-11) `pick_rate` answered 30 Hz for
+    /// both motion sensors out of a list that held 30 Hz, SEE accepted the 513 config, and the hub reported 240 Hz
+    /// physical, delivering 229 samples a second to this client while the magnetometer's 20 Hz (ours was its only
+    /// client) was honoured exactly. The ODR is the maximum across every SEE client: One UI's own framework asked
+    /// the hardware maximum (`samplingPeriod= 2084us`, `com.samsung.android.gesture.MotionRecognition-
+    /// SensorChecker$SensorStuckAurorAcc`, which the vendor HAL passed on as `period=2084000`), SEE does not
+    /// decimate per client (the framework's 100 Hz client saw 8.718 ms, every second sample of the ~229 Hz stream)
+    /// and the LSM6DSV config's SFLP block wants 240 Hz too. So the guest's frames are paced in [`Hub::worker`],
+    /// never here.
     fn rate(&self, sensor: &Sensor) -> f32 {
         let target = match sensor.kind {
             Kind::Mag => self.hz.min(25) as f32,
@@ -732,7 +754,7 @@ impl Hub {
         let mut on = self.active.load(Relaxed);
         self.set_streams(&mut sensors, on);
         let mut m = Motion::default();
-        let mut cadence = (self.coalesce_motion && listeners.motion.is_some()).then(|| MotionCadence::new(self.hz));
+        let mut cadence = self.motion_cadence(&listeners);
         let mut buf = vec![0u8; qrtr::MAX_PACKET];
         let period = Duration::from_secs(60);
         let mut next_stats = Instant::now() + period;
@@ -849,7 +871,7 @@ impl Hub {
                 if paused_since.is_some() {
                     paused_since = Some(Instant::now());
                 }
-                self.stats_line(&mut shown, paused);
+                self.stats_line(&mut shown, paused, &rate_notes(&sensors));
             }
         }
         let service = self.found.service;
@@ -857,6 +879,12 @@ impl Hub {
             s.stop(&service);
         }
         *lock(&self.sensors) = sensors;
+    }
+
+    /// The guest's motion cadence: only with a motion listener, at `hz`, whatever the hub's own rate is (it is not
+    /// the guest's: 240 Hz physical against a 50 Hz device on the S26 Ultra, 2026-12-11). See [`MotionCadence`].
+    fn motion_cadence(&self, listeners: &Listeners) -> Option<MotionCadence> {
+        listeners.motion.as_ref().map(|_| MotionCadence::new(self.hz))
     }
 
     fn motion_sent(&self, ok: bool) {
@@ -928,12 +956,14 @@ impl Hub {
                         Kind::Accel => {
                             m.accel = three(&v);
                             if let Some(f) = &listeners.motion {
-                                if let Some(c) = cadence {
-                                    if on && c.offer(*m, e.timestamp, Instant::now()) {
-                                        self.counts.coalesced.fetch_add(1, Relaxed);
+                                match cadence {
+                                    Some(c) => {
+                                        if on && c.offer(*m, e.timestamp, Instant::now()) {
+                                            self.counts.coalesced.fetch_add(1, Relaxed);
+                                        }
                                     }
-                                } else {
-                                    self.motion_sent(f(m));
+                                    // Only a caller without the worker's cadence (a test): every sample offered.
+                                    None => self.motion_sent(f(m)),
                                 }
                             }
                         }
@@ -947,6 +977,8 @@ impl Hub {
                         }
                         Kind::Light => {
                             let mlx = millilux(v[0]);
+                            // A 15-float event is a CCT/wide-IR stream, not a lux sensor: the 60 s line says which.
+                            self.counts.last_light_values.store(v.len() as u64, Relaxed);
                             self.counts.last_millilux.store(u64::from(mlx), Relaxed);
                             if let Some(f) = &listeners.light {
                                 f(mlx);
@@ -975,8 +1007,9 @@ impl Hub {
         }
     }
 
-    /// The 60 s line: what came in the last minute (nothing when nothing came and nothing changed).
-    fn stats_line(&self, shown: &mut [u64; 10], paused_ms: u128) {
+    /// The 60 s line: what came in the last minute (nothing when nothing came and nothing changed). `rates`: one note
+    /// per sensor, from [`rate_notes`]: the hub's advertised rates and the rate asked of it.
+    fn stats_line(&self, shown: &mut [u64; 10], paused_ms: u128, rates: &[(Kind, String)]) {
         let c = &self.counts;
         let now = [
             c.samples[0].load(Relaxed),
@@ -1005,25 +1038,33 @@ impl Hub {
             let near = if c.last_prox_near.load(Relaxed) { "near" } else { "far" };
             extra.push_str(&format!("; proximity {} events ({near})", d[8]));
         }
-        if self.coalesce_motion {
-            extra.push_str(&format!("; {} coalesced motion frames", d[9]));
-        }
-        // Distinguish configured request, hub's advertised physical sampling, and observed events.
+        extra.push_str(&format!("; {} coalesced motion frames", d[9]));
+        // The rate asked of SEE, the rates the hub advertises, and the rate the hub says it runs at: three different
+        // numbers when another client (One UI's HAL) owns the physical sensor's ODR.
         for kind in [Kind::Accel, Kind::Gyro, Kind::Mag] {
             let requested = f32::from_bits(c.requested_rate[kind.index()].load(Relaxed) as u32);
             let physical = f32::from_bits(c.physical_rate[kind.index()].load(Relaxed) as u32);
             if requested > 0.0 {
                 let physical = if physical > 0.0 { format!("{physical:.1} Hz") } else { "unknown".into() };
-                extra.push_str(&format!("; {} {:.1} Hz requested / {physical} physical", kind.name(), requested));
+                let hub = rates.iter().find(|(k, _)| *k == kind).map_or("hub rates: ?", |(_, t)| t.as_str());
+                extra.push_str(&format!("; {} {requested:.1} Hz requested ({hub}) / {physical} physical", kind.name()));
             }
         }
+        // A light stream of several floats is not a lux sensor: name how many, so a 0.000 lux line says whether the
+        // sensor is dark or the wrong one was taken (an S26's CCT stream has 15).
+        let light_floats = match c.last_light_values.load(Relaxed) {
+            0 | 1 => String::new(),
+            n => format!(" ({n} floats)"),
+        };
         br_info!(
-            "sensors: 60 s: accelerometer {}, gyroscope {}, magnetometer {} samples; {} motion frames to the guest, {} \
-             dropped (the guest had no buffers); light {} readings, last {}.{:03} lux; paused {} s{extra}",
+            "sensors: 60 s: accelerometer {}, gyroscope {}, magnetometer {} samples; {} motion frames to the guest at \
+             most {} Hz, {} dropped (the guest had no buffers); light {} readings, last {}.{:03} lux{light_floats}; \
+             paused {} s{extra}",
             d[0],
             d[1],
             d[2],
             d[4],
+            self.hz,
             d[5],
             d[3],
             lux / 1000,
@@ -1031,6 +1072,40 @@ impl Hub {
             paused_ms / 1000
         );
     }
+}
+
+/// One note per sensor for the 60 s line's rate tokens (see [`rate_text`]).
+fn rate_notes(sensors: &[Sensor]) -> Vec<(Kind, String)> {
+    sensors.iter().map(|s| (s.kind, rate_text(s.attrs.as_ref()))).collect()
+}
+
+/// The hub's advertised rates as the 60 s line says them: `hub rates 1, 15, 30, 60, 120, 240, 480`, six at most and
+/// then the count (`hub rates 1, 5, 10, 25, 50, 100, ... (12)`), or `hub rates: none` when the attribute request
+/// failed or advertised nothing (then [`sns::pick_rate`] could only ask for the target, unclamped by the hardware).
+fn rate_text(attrs: Option<&Attrs>) -> String {
+    let mut rates: Vec<f32> =
+        attrs.map(|a| a.rates.clone()).unwrap_or_default().into_iter().filter(|r| r.is_finite() && *r > 0.0).collect();
+    rates.sort_by(|x, y| x.total_cmp(y));
+    if rates.is_empty() {
+        return "hub rates: none".to_string();
+    }
+    let mut text = String::from("hub rates ");
+    for (i, r) in rates.iter().take(6).enumerate() {
+        if i != 0 {
+            text.push_str(", ");
+        }
+        text.push_str(&hz_text(*r));
+    }
+    if rates.len() > 6 {
+        text.push_str(&format!(", ... ({})", rates.len()));
+    }
+    text
+}
+
+/// A rate for the logs: 30, 1.875, 31.25 (no trailing zeroes).
+fn hz_text(hz: f32) -> String {
+    let s = format!("{hz:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 impl Drop for Hub {

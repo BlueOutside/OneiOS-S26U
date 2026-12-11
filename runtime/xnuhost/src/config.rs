@@ -911,7 +911,10 @@ pub struct Config {
     pub sensors: Sensors,
     /// sensors-hz=N (5..200, default 50): the accelerometer's and gyroscope's rate (the magnetometer's at most 25)
     pub sensors_hz: u32,
-    /// Rollback for cadence-limited delivery on positively identified SM-S928B / SM-S928U.
+    /// s24-motion-coalesce=: kept so a session config that still names it starts; it no longer switches anything
+    /// (2026-12-11). Every phone paces the guest's motion frames at sensors-hz, because a hub that runs faster than
+    /// that rate handed the guest one frame per sample (a 240 Hz SM-S948B hub: 12611 of 13757 refused in a minute).
+    /// See the sensors bridge's Options::coalesce_motion.
     s24_motion_coalesce: bool,
     /// sensors-light=N: the hub's Nth ambient_light sensor; unset (auto): the first that does not say "rear"
     pub sensors_light: Option<u32>,

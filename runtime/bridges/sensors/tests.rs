@@ -208,7 +208,6 @@ fn hub() -> Hub {
         found: Found::default(),
         sensors: Mutex::new(Vec::new()),
         hz: 50,
-        coalesce_motion: false,
         wake: eventfd().unwrap(),
         active: AtomicBool::new(true),
         stop: AtomicBool::new(false),
@@ -249,21 +248,24 @@ fn samples_reach_the_listeners_and_are_counted() {
     let empty = Listeners::default();
     h.take(Kind::Light, None, &sns_report(&ACC, &[(128, vec![]), (1025, vec![])]), &mut m, &empty, &mut None, true);
     assert_eq!(c.samples[3].load(Relaxed), 1);
-    // the stats line says the minute's counts
+    // the stats line says the minute's counts, the cadence and how many floats a light event had
     let log = crate::log::Capture::start();
     let mut shown = [0u64; 10];
-    h.stats_line(&mut shown, 0);
+    h.stats_line(&mut shown, 0, &[]);
     let lines = log.texts();
     assert!(
-        lines.iter().any(|l| l.contains(
-            "sensors: 60 s: accelerometer 2, gyroscope 1, magnetometer 0 samples; 1 motion frames to the guest, 1 dropped \
-             (the guest had no buffers); light 1 readings, last 312.500 lux; paused 0 s"
-        )),
+        lines.iter().any(|l| {
+            l.contains(
+            "sensors: 60 s: accelerometer 2, gyroscope 1, magnetometer 0 samples; 1 motion frames to the guest at most \
+             50 Hz, 1 dropped (the guest had no buffers); light 1 readings, last 312.500 lux; paused 0 s; 0 \
+             coalesced motion frames"
+        )
+        }),
         "{lines:?}"
     );
     // a paused minute with nothing new: no line
     log.clear();
-    h.stats_line(&mut shown, 60_000);
+    h.stats_line(&mut shown, 60_000, &[]);
     assert!(log.texts().iter().all(|l| !l.contains("sensors: 60 s")));
 }
 
@@ -345,7 +347,7 @@ fn barometer_and_proximity_decode_units_and_rates() {
 
     let log = crate::log::Capture::start();
     let mut shown = [0u64; 10];
-    h.stats_line(&mut shown, 0);
+    h.stats_line(&mut shown, 0, &[]);
     let lines = log.texts();
     assert!(
         lines.iter().any(|l| l.contains("barometer 1 samples, last 1013.25 hPa; proximity 2 events (far)")),
@@ -433,4 +435,96 @@ fn encoded_motion_burst_does_not_reach_a_full_guest_on_each_sample() {
     let cadence = cadence.as_mut().unwrap();
     assert_eq!(cadence.attempt(Instant::now(), |m| m.accel[1] > 9.0), Some(true));
     assert!(cadence.deadline(Instant::now()).is_none());
+}
+
+#[test]
+fn every_phone_paces_the_guest_at_its_own_rate() {
+    // The S26 Ultra's minute (2026-12-11, runtime 0.1.80): 30 Hz asked, 240 Hz physical, 13757 accelerometer samples
+    // and 13757 guest offers, 12611 of them refused because the worker then offered one frame per hub sample unless
+    // the host had identified an S24 Ultra. Pacing is now every phone's: the guest's device runs at `sensors-hz`.
+    let mut h = hub();
+    let motion = Listeners { motion: Some(Arc::new(|_| true)), ..Listeners::default() };
+    let c = h.motion_cadence(&motion).expect("no cadence: the guest is offered a frame per hub sample");
+    assert_eq!(c.period, Duration::from_millis(20)); // hz 50
+    assert!(
+        h.motion_cadence(&Listeners::default()).is_none(),
+        "a cadence with no motion listener is a timer nobody uses"
+    );
+    h.hz = 25;
+    assert_eq!(h.motion_cadence(&motion).unwrap().period, Duration::from_millis(40));
+    h.hz = 200;
+    assert_eq!(h.motion_cadence(&motion).unwrap().period, Duration::from_millis(5));
+}
+
+#[test]
+fn a_240_hz_hub_costs_one_guest_attempt_per_period() {
+    // A minute of the S26 Ultra's hub (229 samples a second, 240 Hz nominal) through the paced path, the guest taking
+    // nothing: the offers must be the cadence's (50 Hz), not the hub's.
+    let mut c = MotionCadence::new(50);
+    let t0 = Instant::now();
+    let (mut offers, mut frames) = (0u32, 0u32);
+    for i in 0..(229 * 60u32) {
+        let now = t0 + Duration::from_micros(u64::from(i) * 1_000_000 / 229);
+        c.offer(Motion { accel: [1.0, 0.0, 0.0], ..Motion::default() }, u64::from(i) + 1, now);
+        if let Some(ok) = c.attempt(now, |_| false) {
+            offers += 1;
+            frames += u32::from(ok);
+        }
+    }
+    // One attempt per period, and each attempt restarts the clock, so the attempts land on hub samples: 20 ms of
+    // 4.37 ms samples is every fifth one (45.8 Hz), never the hub's 229.
+    assert!(offers <= 3001, "{offers} offers in a minute: more than one per period");
+    assert!(offers >= 2740, "{offers} offers in a minute: the cadence stopped");
+    assert_eq!(frames, 0);
+    // The pending frame is only ever replaced: nothing is queued for a guest that cannot take it.
+    assert!(c.deadline(t0 + Duration::from_secs(61)).is_some());
+}
+
+#[test]
+fn the_60_s_line_names_the_hubs_rates_and_the_rate_taken() {
+    // The line the S26 Ultra's first minute should have explained itself with: what was asked of SEE, what the hub
+    // advertises (so a coarse list shows), and what the hub says it runs at (240 while 30 was asked, 2026-12-11).
+    assert_eq!(rate_text(None), "hub rates: none");
+    assert_eq!(rate_text(Some(&Attrs::default())), "hub rates: none");
+    let imu = Attrs { rates: vec![480.0, 1.0, 30.0, 240.0, 15.0, 60.0, 120.0], ..Attrs::default() };
+    assert_eq!(rate_text(Some(&imu)), "hub rates 1, 15, 30, 60, 120, 240, ... (7)");
+    let akm = Attrs { rates: vec![100.0, 10.0, 50.0, 20.0], ..Attrs::default() };
+    assert_eq!(rate_text(Some(&akm)), "hub rates 10, 20, 50, 100");
+    let frac = Attrs { rates: vec![1.875, 7.5], ..Attrs::default() };
+    assert_eq!(rate_text(Some(&frac)), "hub rates 1.875, 7.5");
+
+    let h = hub();
+    h.counts.requested_rate[Kind::Accel.index()].store(u64::from(30.0f32.to_bits()), Relaxed);
+    h.counts.physical_rate[Kind::Accel.index()].store(u64::from(240.0f32.to_bits()), Relaxed);
+    let log = crate::log::Capture::start();
+    let mut shown = [0u64; 10];
+    h.stats_line(&mut shown, 0, &[(Kind::Accel, rate_text(Some(&imu)))]);
+    let lines = log.texts();
+    assert!(
+        lines.iter().any(|l| l.contains(
+            "accelerometer 30.0 Hz requested (hub rates 1, 15, 30, 60, 120, 240, ... (7)) / 240.0 Hz physical"
+        )),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_light_stream_of_many_floats_says_so() {
+    // The S26 Ultra's front ALS gave `light 55 readings, last 0.000 lux` for a minute: a 15-float CCT stream and a
+    // dark lux sensor read the same. The line now carries the float count (2026-12-11).
+    let h = hub();
+    let noop = Listeners { light: Some(Arc::new(|_| {})), ..Listeners::default() };
+    let mut m = Motion::default();
+    let cct: Vec<u8> = (0..15).flat_map(|i| (i as f32).to_le_bytes()).collect();
+    let msg = sns_report(&ACC, &[(sns::MSG_SENSOR_EVENT, Writer::new().bytes(1, &cct).varint(2, 3).done())]);
+    h.take(Kind::Light, None, &msg, &mut m, &noop, &mut None, true);
+    assert_eq!(h.counts.last_millilux.load(Relaxed), 0); // the first float is 0
+    let log = crate::log::Capture::start();
+    let mut shown = [0u64; 10];
+    h.stats_line(&mut shown, 0, &[]);
+    assert!(
+        log.texts().iter().any(|l| l.contains("light 1 readings, last 0.000 lux (15 floats)")),
+        "{:?}",
+        log.texts()
+    );
 }
