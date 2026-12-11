@@ -340,30 +340,51 @@ fn host_device() {
     assert_eq!(host_choose("", &p, &empty).unwrap().0, Some(&t[0]));
 
     // The environment's defaults: taken when unset, a variable already set wins (the S26 Ultra's brightness cap & CPU placement).
-    for v in ["ONEIOS_BRIGHT_MAX", "ONEIOS_AUDIO_PROBE_PREFILL", "ONEIOS_CPU_FAST_FIRST", "ONEIOS_CPU_PIN_CORE_CTL"] {
+    for v in [
+        "ONEIOS_BRIGHT_MAX",
+        "ONEIOS_AUDIO_PROBE_PREFILL",
+        "ONEIOS_THERMAL_SOC_TRIPS",
+        "ONEIOS_THERMAL_SOC_SAMPLES",
+        "ONEIOS_CPU_FAST_FIRST",
+        "ONEIOS_CPU_PIN_CORE_CTL",
+    ] {
         env::remove_var(v);
     }
     let s26 = host_find("galaxy-s26-ultra").unwrap();
     assert_eq!(
         host_env_describe(s26),
-        "ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"
+        "ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_THERMAL_SOC_TRIPS=1, \
+         ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"
     );
     host_env_apply(s26);
     assert_eq!(env::var("ONEIOS_BRIGHT_MAX").as_deref(), Ok("2300"));
     assert_eq!(env::var("ONEIOS_AUDIO_PROBE_PREFILL").as_deref(), Ok("1"));
+    assert_eq!(env::var("ONEIOS_THERMAL_SOC_TRIPS").as_deref(), Ok("1"));
+    assert_eq!(env::var("ONEIOS_THERMAL_SOC_SAMPLES").as_deref(), Ok("3"));
     assert_eq!(env::var("ONEIOS_CPU_FAST_FIRST").as_deref(), Ok("1"));
     assert_eq!(env::var("ONEIOS_CPU_PIN_CORE_CTL").as_deref(), Ok("1"));
     env::remove_var("ONEIOS_AUDIO_PROBE_PREFILL");
+    env::remove_var("ONEIOS_THERMAL_SOC_TRIPS");
+    env::remove_var("ONEIOS_THERMAL_SOC_SAMPLES");
     env::remove_var("ONEIOS_CPU_FAST_FIRST");
     env::remove_var("ONEIOS_CPU_PIN_CORE_CTL");
     env::set_var("ONEIOS_BRIGHT_MAX", "1000");
     assert_eq!(
         host_env_describe(s26),
-        "ONEIOS_BRIGHT_MAX=2300 not taken (the environment's 1000), ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"
+        "ONEIOS_BRIGHT_MAX=2300 not taken (the environment's 1000), ONEIOS_AUDIO_PROBE_PREFILL=1, \
+         ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, \
+         ONEIOS_CPU_PIN_CORE_CTL=1"
     );
     host_env_apply(s26);
     assert_eq!(env::var("ONEIOS_BRIGHT_MAX").as_deref(), Ok("1000"));
-    for v in ["ONEIOS_BRIGHT_MAX", "ONEIOS_AUDIO_PROBE_PREFILL", "ONEIOS_CPU_FAST_FIRST", "ONEIOS_CPU_PIN_CORE_CTL"] {
+    for v in [
+        "ONEIOS_BRIGHT_MAX",
+        "ONEIOS_AUDIO_PROBE_PREFILL",
+        "ONEIOS_THERMAL_SOC_TRIPS",
+        "ONEIOS_THERMAL_SOC_SAMPLES",
+        "ONEIOS_CPU_FAST_FIRST",
+        "ONEIOS_CPU_PIN_CORE_CTL",
+    ] {
         env::remove_var(v);
     }
     // S24 Ultra sets ONEIOS_CPU_FAST_FIRST=1 and ONEIOS_CPU_PIN_CORE_CTL=1 (and respects explicit =0 env opt-out).
@@ -393,10 +414,19 @@ fn host_device() {
         line,
         "host: galaxy-s26-ultra, matched by ro.product.model=SM-S948B; read: ro.product.model=SM-S948B \
          ro.product.device=(none) ro.board.platform=(none) ro.soc.model=SM8850 ro.soc.manufacturer=QTI; defaults: \
-         ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"
+         ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_THERMAL_SOC_TRIPS=1, \
+         ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1, \
+         hw-backend-haptics=treble, hw-backend-fallback=1"
     );
     assert!(hw.one[Bridge::Backlight as usize] == Backend::Treble && hw.all == Backend::Unset);
-    for v in ["ONEIOS_BRIGHT_MAX", "ONEIOS_AUDIO_PROBE_PREFILL", "ONEIOS_CPU_FAST_FIRST", "ONEIOS_CPU_PIN_CORE_CTL"] {
+    for v in [
+        "ONEIOS_BRIGHT_MAX",
+        "ONEIOS_AUDIO_PROBE_PREFILL",
+        "ONEIOS_THERMAL_SOC_TRIPS",
+        "ONEIOS_THERMAL_SOC_SAMPLES",
+        "ONEIOS_CPU_FAST_FIRST",
+        "ONEIOS_CPU_PIN_CORE_CTL",
+    ] {
         env::remove_var(v);
     }
     env::set_var("ONEIOS_HOST_PROPS", phone(&tmp, "s24u", "SM-S928B", "e3q", "pineapple", "SM8650", "QTI"));
@@ -409,6 +439,10 @@ fn host_device() {
     for v in ["ONEIOS_CPU_FAST_FIRST", "ONEIOS_CPU_PIN_CORE_CTL"] {
         env::remove_var(v);
     }
+    // A clean HwSettings for the unknown-phone default: the galaxy-s26-ultra row now sets the haptics backend and the
+    // fallback itself, so this check must not inherit them from the row above (only the backlight is set by hand).
+    let mut hw = HwSettings::default();
+    hw.setting("hw-backend-backlight", "treble").unwrap();
     env::set_var("ONEIOS_HOST_PROPS", phone(&tmp, "pixel", "Pixel 11 Pro", "frankel", "zuma", "Tensor G5", "Google"));
     let (e, line) = host_tool(&mut hw).unwrap();
     assert!(

@@ -1805,6 +1805,11 @@ fn host_device() {
     c.gpu_level = GpuLevel::Deadline;
     c.gpu_anim_hold_ms = 0;
     c.cpu_ui_hold_ms = 0;
+    c.hz = off.hz;
+    c.cpu_pin = off.cpu_pin;
+    c.brightness_hold_off = off.brightness_hold_off;
+    c.memory_class = off.memory_class;
+    c.task_trim_idle = off.task_trim_idle;
     c.sensors_hz = 50;
     c.ram_session_reserve = off.ram_session_reserve;
     c.ram_fit = off.ram_fit;
@@ -1821,9 +1826,10 @@ fn host_device() {
     assert_eq!(c.encoder, Encoder::Auto);
     assert_eq!(c.session_mode, SessionMode::Takeover);
     assert!(c.touch_exclusive);
-    assert_eq!((c.thermal_cap_uclamp_max, c.thermal_cap_dwell_ms, c.sensors_hz), (Some(448), 120_000, 20));
-    // hz=60 and One UI's CPU ceilings (YMGPwcca/OneiOS integration/sm8850-upstream, the SM-S948B sessions of 2026-12-07).
-    assert!(c.hz == 60 && c.clocks_top_oneui);
+    assert_eq!((c.thermal_cap_uclamp_max, c.thermal_cap_dwell_ms, c.sensors_hz), (Some(448), 60_000, 20));
+    // hz=120 and the hardware tops (the SM-S948B session of 2026-12-11 showed One UI's ceilings holding policy6 at
+    // "mean 2503 of 4742 MHz, at the top 0%" while the guest reached 23.4-44.8 frames/s).
+    assert!(c.hz == 120 && !c.clocks_top_oneui);
     assert_eq!(c.gpu_level, GpuLevel::Deadline);
     assert!(c.s26_gpu_refresh_budget && c.s26_gpu_blob_prep);
     let fallback = rig
@@ -1832,8 +1838,8 @@ fn host_device() {
     assert_eq!(fallback.gpu_level, GpuLevel::Hold);
     assert!(!fallback.s26_gpu_refresh_budget && !fallback.s26_gpu_blob_prep);
     assert!(
-        c.host_line.contains("thermal-cap-uclamp-max=448, thermal-cap-dwell-ms=120000, hz=60, clocks-top=oneui")
-            && c.host_line.contains("ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"),
+        c.host_line.contains("thermal-cap-uclamp-max=448, thermal-cap-dwell-ms=60000, hz=120, clocks-top=hardware")
+            && c.host_line.contains("ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"),
         "{}",
         c.host_line
     );
@@ -1847,6 +1853,10 @@ fn host_device() {
     c.s26_gpu_blob_prep = false;
     c.gpu_anim_hold_ms = 0;
     c.cpu_ui_hold_ms = 0;
+    c.cpu_pin = off.cpu_pin;
+    c.brightness_hold_off = off.brightness_hold_off;
+    c.memory_class = off.memory_class;
+    c.task_trim_idle = off.task_trim_idle;
     c.sensors_hz = 50;
     c.ram_session_reserve = off.ram_session_reserve;
     c.ram_fit = off.ram_fit;
@@ -1855,6 +1865,7 @@ fn host_device() {
     c.thermal_cap_uclamp_max = None;
     c.thermal_cap_dwell_ms = 0;
     c.boot_args = off.boot_args.clone();
+    c.hw = HwSettings::default();
     assert_eq!(c, off);
     // The base S26 (Snapdragon m1q / SC-51G and Exynos m1s / s5e9965; burugou05-wq/OneiOS e85405f1 + community S26 defaults).
     let props = host_props(&dir, "s26", "SC-51G", "SM8850");
@@ -2349,7 +2360,7 @@ fn session_mode() {
     );
     assert_eq!(
         host_info_line(&rig, &s26, None),
-        "host-info: device=galaxy-s26-ultra takeover=yes clocks-top=oneui (matched by ro.product.model=SM-S948B)"
+        "host-info: device=galaxy-s26-ultra takeover=yes (matched by ro.product.model=SM-S948B)"
     );
     assert_eq!(
         host_info_line(&rig, &s25u, None),
@@ -2377,7 +2388,7 @@ fn session_mode() {
         .starts_with("host-info: device=none takeover=no (host-device=none: detection off; read: "));
     assert_eq!(
         host_info_line(&rig, &pixel, Some("galaxy-s26-ultra")),
-        "host-info: device=galaxy-s26-ultra takeover=yes clocks-top=oneui (host-device=galaxy-s26-ultra (forced))"
+        "host-info: device=galaxy-s26-ultra takeover=yes (host-device=galaxy-s26-ultra (forced))"
     );
     assert_eq!(host_info_line(&rig, &s24, Some("pixel-11")), "refused");
     let missing = dir.join("no-such.props");

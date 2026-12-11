@@ -802,6 +802,16 @@ fn native_cellular_host(host: &str, facts: &HostFacts) -> bool {
                 && facts.device == "m1q"
                 && facts.soc_model.eq_ignore_ascii_case("SM8850")
         }
+        // The S26 Ultra (SM-S948B, m3q, SM8850): the same SoC, platform and QMI services as galaxy-s26 (NAS=69,
+        // VOICE=68, WMS=76, WDS=175, Samsung AIDL call audio), so it is opted in the same way. Read on the SM-S948B of
+        // 2026-12-11: ro.product.model=SM-S948B, ro.product.device=m3q, ro.soc.model=SM8850, Android 17. The prefix is
+        // seven bytes, as for SM-S938/SM-S942, so the carrier siblings (SM-S948U, SM-S948U1, SM-S948W, SM-S948N,
+        // SM-S9480) match by model and are then held to the same board and chip.
+        "galaxy-s26-ultra" => {
+            facts.model.as_bytes().get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"SM-S948"))
+                && facts.device == "m3q"
+                && facts.soc_model.eq_ignore_ascii_case("SM8850")
+        }
         _ => false,
     }
 }
@@ -818,7 +828,7 @@ pub(super) fn native_cellular_host_status(config: &Config) -> Result<(), &'stati
         .as_ref()
         .is_some_and(|host| hw::host_read("", "").is_ok_and(|facts| native_cellular_host(host.0.name, &facts)));
     if !supported_host {
-        return Err("requires a matched SM-S928B, S25 Ultra, or S26 (SM-S942)");
+        return Err("requires a matched SM-S928B, S25 Ultra, S26 (SM-S942) or S26 Ultra (SM-S948)");
     }
     let android_17 = std::process::Command::new("getprop")
         .arg("ro.build.version.release")
@@ -1553,6 +1563,23 @@ mod tests {
         facts.device = "m1q".into();
         facts.soc_model = "s5e9965".into();
         assert!(!native_cellular_host("galaxy-s26", &facts));
+        // The S26 Ultra: SM-S948*, m3q, SM8850, and nothing looser.
+        facts.model = "SM-S948B".into();
+        facts.device = "m3q".into();
+        facts.soc_model = "SM8850".into();
+        assert!(native_cellular_host("galaxy-s26-ultra", &facts));
+        assert!(!native_cellular_host("galaxy-s26", &facts));
+        assert!(!native_cellular_host("galaxy-s25-ultra", &facts));
+        facts.model = "SM-S948U1".into();
+        assert!(native_cellular_host("galaxy-s26-ultra", &facts));
+        facts.device = "m1q".into();
+        assert!(!native_cellular_host("galaxy-s26-ultra", &facts));
+        facts.device = "m3q".into();
+        facts.soc_model = "SM8750".into();
+        assert!(!native_cellular_host("galaxy-s26-ultra", &facts));
+        facts.soc_model = "SM8850".into();
+        facts.model = "SM-S947B".into();
+        assert!(!native_cellular_host("galaxy-s26-ultra", &facts));
         assert!(!native_cellular_host("", &facts));
     }
 

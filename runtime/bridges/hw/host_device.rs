@@ -326,15 +326,39 @@ static TABLE: [HostDevice; 14] = [
     // not a default here: session-mode=takeover turns it on (xnuhost's config), session-mode=hosted keeps it off on every
     // phone. The native-touchscreen priority (xnuhost's input::accept_touch) and the cpu-hw-trip-* exclusion (thermal)
     // already apply on every phone.
-    // hz=60 and clocks-top=oneui [F YMGPwcca/OneiOS integration/sm8850-upstream, deploy/sm8850-upstream/README.md,
-    // SM-S948B S948BXXS4BZIG, 2026-12-07; not booted with this row]: the fork's physical sessions of upstream's runtime
-    // run the guest at hz=60 (its session.conf) with One UI's CPU ceilings kept through the takeover (2ced4b8a).
-    // Session 27060: guest ready, two 1440x3120 scanouts, and its thermal guard still returned at a 91.1 C CPU zone
-    // (cpu-1-1-1) with the stock ceilings; at 80% of them the guest ran 155.4 s to a normal in-place return (13584);
-    // Metal ran in 22370 (26.6-31.2 guest frames/s at 1440x3120 @3x). The hardware tops (clocks-top=hardware: the
-    // switch lifts One UI's caps) would run this phone hotter than any session it has had. hz=120 or
-    // clocks-top=hardware in xnuhost.conf take them back. The fork's 80% ceiling has no key here (clocks-top=oneui
-    // keeps One UI's, never under 60% of the top).
+    // hz=120 and clocks-top=hardware (2026-12-11, a hosted session on a real SM-S948B, runtime 0.1.80, iOS 27.2.1
+    // 24B156; this replaces the fork's hz=60 + clocks-top=oneui, which came from its own session.conf, not from this
+    // phone failing at 120). What the phone's own log showed: "guest frame 1440x3120 at 60 Hz", sheng-vsync=60, and
+    // "policy6 (cpu6-7) busy 53%, mean 2503 of 4742 MHz, at the top 0%" on every 30 s sample, while the guest reached
+    // only 23.4-44.8 frames/s against a 16.7 ms budget (flush -> next submission 12.6 ms p50 on the render server
+    // alone, GPU 6.3 ms p50: CPU-bound, not GPU-bound). galaxy-s26 is the same SM8850/canoe/Adreno 840 and runs
+    // hz=120 + clocks-top=hardware, measured cooler (2026-12-08: 51.0 C -> 43.5 C at 120 Hz, 0 fence timeouts, 0
+    // dropped frames); its row warns that One UI idles policy6 at cpufreq_max_limit=1747200. One UI's caps are what
+    // held the prime cores at ~2.5 GHz. hz=60 or clocks-top=oneui in xnuhost.conf take them back.
+    // thermal-cap-dwell-ms=60000 (was 120000): this session went to a 448 uclamp cap at case 51.9 C / SoC 103.5 C and
+    // held it for the full two minutes, though it fell back to 47.4 C / 80.6 C almost at once. 60 s is galaxy-s26's.
+    // thermal-cap-uclamp-max stays 448 (the S26 Ultra's chassis against galaxy-s26's 320), and
+    // ONEIOS_THERMAL_SOC_TRIPS=1 + ONEIOS_THERMAL_SOC_SAMPLES=3 add the SoC's own trips to the case policy: the SoC
+    // read 103.9 C while the case was still 48.9 C, so the case alone was not seeing the heat.
+    // hw-backend-haptics=treble + hw-backend-fallback=1 [F 2026-12-11]: the native path fails outright on this unit.
+    // "haptics: on: /dev/input/event6 (sine effects, period 4..10 ms, level 40..255)" and then, at the end,
+    // "haptics: counters: 14 requests from the guest (12 vibrate, 2 stop), 0 effects played, 0 stopped, 12 failed on
+    // /dev/input/event6". The guest half was healthy throughout (FigVibrator published, Actuator I/O started by
+    // audiomxd, /dev/oneios-haptic ready). docs/hardware.md 7h listed this phone among those with verified native
+    // sec_vibrator_inputff; that is not true for SM-S948B. treble keeps the HAL first and evdev behind it, exactly as
+    // galaxy-s26 does for the same actuator family.
+    // cpu-pin=1, memory-class=auto, task-trim-idle=20 and brightness-hold-off=1 are galaxy-s26's, on the same 12 GB
+    // SM8850. This session ran memory-class=off and brightness-hold-off=0 and reached "the host at its lowest
+    // MemAvailable (2243 MiB, 209 s after the start)" with the guest holding 4608 MiB locked.
+    // boot-args-add: oneios-fault-around=8 and the wider disabled-job list are the set galaxy-s26 measured on this
+    // SoC (2026-12-08), and the S24 Ultra carries fault-around=8 too (Boot 15k: 5.1M TLB fills/30 s without it). The
+    // added daemons are the ones galaxy-s26 turns off with no loss: biom, modelcatalogd, analyticsd, photoanalysisd,
+    // suggestd, siriknowledged, spotlightknowledged, spotlightknowledged.updater, tipsd, triald, tailspind,
+    // followupd, gamed, parsec-fbf.
+    // gpu-anim-hold-ms=1200 and cpu-ui-hold-ms=250 stay as they were (the S24 Ultra's validated ramp): galaxy-s26's
+    // 400/100 were measured on a 1080x2340 panel, and this panel is 1440x3120, 1.8x the pixels for the same GPU.
+    // All of this needs an A/B boot on the phone (frame:, touch:, thermal: lines) before it is called measured; the
+    // session above was hosted, so it also cannot show what takeover would give back.
     HostDevice {
         name: "galaxy-s26-ultra",
         label: "Galaxy S26 Ultra (SM-S948, SM8850)",
@@ -346,22 +370,30 @@ static TABLE: [HostDevice; 14] = [
             "encoder=auto",
             "session-mode=takeover",
             "display-ack=send",
+            "cpu-pin=1",
+            "brightness-hold-off=1",
+            "memory-class=auto",
+            "ram-session-reserve=2048M",
+            "task-trim-idle=20",
+            "hw-backend-haptics=treble",
+            "hw-backend-fallback=1",
             "gpu-level=deadline",
             "s26-gpu-refresh-budget=1",
             "s26-gpu-blob-prep=1",
             "gpu-anim-hold-ms=1200",
             "cpu-ui-hold-ms=250",
             "sensors-hz=20",
-            "ram-session-reserve=2048M",
             "thermal-cap-uclamp-max=448",
-            "thermal-cap-dwell-ms=120000",
-            "hz=60",
-            "clocks-top=oneui",
-            "boot-args-add=oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
+            "thermal-cap-dwell-ms=60000",
+            "hz=120",
+            "clocks-top=hardware",
+            "boot-args-add=oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd,com.apple.biomed,com.apple.modelcatalogd,com.apple.analyticsd,com.apple.photoanalysisd,com.apple.suggestd,com.apple.siriknowledged,com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,com.apple.tipsd,com.apple.triald,com.apple.tailspind,com.apple.followupd,com.apple.gamed,com.apple.parsec-fbf oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1 oneios-fault-around=8",
         ],
         env: &[
             "ONEIOS_BRIGHT_MAX=2300",
             "ONEIOS_AUDIO_PROBE_PREFILL=1",
+            "ONEIOS_THERMAL_SOC_TRIPS=1",
+            "ONEIOS_THERMAL_SOC_SAMPLES=3",
             "ONEIOS_CPU_FAST_FIRST=1",
             "ONEIOS_CPU_PIN_CORE_CTL=1",
         ],
