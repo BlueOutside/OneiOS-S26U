@@ -1832,6 +1832,10 @@ fn host_device() {
     assert!(c.hz == 120 && !c.clocks_top_oneui);
     assert_eq!(c.gpu_level, GpuLevel::Deadline);
     assert!(c.s26_gpu_refresh_budget && c.s26_gpu_blob_prep);
+    // The 1179x2556 @3x frame and the artwork subtype that matches it (an iPhone Pro's 393x852 points), instead of the
+    // panel's own 1440x3120 (480x1040 points, no Apple device, and the Pro Max subtype the 0 default picks off it).
+    assert_eq!((c.width, c.height, c.scale), (1179, 2556, 3));
+    assert_eq!(c.artwork_subtype, 2556);
     let fallback = rig
         .finish_sets(Some(&props), None, &["gpu-level=hold", "s26-gpu-refresh-budget=0", "s26-gpu-blob-prep=0"])
         .unwrap();
@@ -1848,6 +1852,10 @@ fn host_device() {
     c.session_mode = SessionMode::Hosted;
     c.touch_exclusive = false;
     c.display_ack_send = false;
+    c.width = off.width;
+    c.height = off.height;
+    c.scale = off.scale;
+    c.artwork_subtype = off.artwork_subtype;
     c.gpu_level = GpuLevel::Deadline;
     c.s26_gpu_refresh_budget = false;
     c.s26_gpu_blob_prep = false;

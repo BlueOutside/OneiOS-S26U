@@ -160,6 +160,10 @@ pub const TABLE: &[HostDevice] = &[
         socs: &["SM8850"],
         platforms: &["canoe"],
         config: &[
+            "width=1179",
+            "height=2556",
+            "scale=3",
+            "artwork-subtype=2556",
             "encoder=auto",
             "session-mode=takeover",
             "display-ack=send",

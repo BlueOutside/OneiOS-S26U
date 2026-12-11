@@ -357,6 +357,17 @@ static TABLE: [HostDevice; 14] = [
     // followupd, gamed, parsec-fbf.
     // gpu-anim-hold-ms=1200 and cpu-ui-hold-ms=250 stay as they were (the S24 Ultra's validated ramp): galaxy-s26's
     // 400/100 were measured on a 1080x2340 panel, and this panel is 1440x3120, 1.8x the pixels for the same GPU.
+    // width=1179, height=2556, scale=3, artwork-subtype=2556 [F 2026-12-11]: the panel natively gives a 480x1040-point
+    // guest frame, which is the frame of no Apple device, so SpringBoard laid the status bar out from the artwork
+    // subtype the 0 default picks off this panel (2868, a 440x956-point Pro Max) while the canvas was taller: its
+    // session reported the clock and the indicator row sitting far inside the top edge, and the 1440x3120 frame is
+    // 1.8x galaxy-s26's pixels. 1179x2556 at @3x is 393x852 points (the iPhone Pro grid, the same 9:19.5 aspect as this
+    // panel, subtype 2556 matching the canvas), which is exactly what docs/s25.md 692 and issue #121 landed for the S25
+    // Ultra's status bar, and it renders 33% fewer pixels for the same GPU. The S24 Ultra is left on its native frame:
+    // it is the validated reference and this row must not change its behaviour.
+    // display-resolution=native in OneOS -> Switches -> Display still takes the full 1440x3120 QHD+ back, and
+    // corner-radius stays at its 0 default until a session at this frame shows the corner clipping galaxy-s26's 39
+    // guards against.
     // All of this needs an A/B boot on the phone (frame:, touch:, thermal: lines) before it is called measured; the
     // session above was hosted, so it also cannot show what takeover would give back.
     HostDevice {
@@ -367,6 +378,10 @@ static TABLE: [HostDevice; 14] = [
         socs: &["SM8850"],
         platforms: &["canoe"],
         config: &[
+            "width=1179",
+            "height=2556",
+            "scale=3",
+            "artwork-subtype=2556",
             "encoder=auto",
             "session-mode=takeover",
             "display-ack=send",
