@@ -1,0 +1,13 @@
+# OneiOS is authored on Linux and macOS. Two groups of files are read raw by tools here, so a CRLF
+# checkout (core.autocrlf=true on Windows) breaks them silently, before any assertion runs. This
+# file keeps them byte-stable on every platform; it changes nothing on a Linux or macOS checkout.
+#
+# Byte-exact fixtures. tools/oneios-tool's kernel generator tests compare these against text the
+# generator produces, so their bytes have to survive the checkout unchanged. With CRLF they fail in
+# staging with "no longer has exactly one `extern kmod_info_t g_kernel_kmod_info;`", which reads
+# like a source regression and is not one.
+tools/oneios-tool/tests/kernelgen/golden/** -text
+#
+# Shell scripts. bash (WSL, Git Bash, macOS, Linux CI) reads them directly, and a CRLF script fails
+# with "cannot execute: required file not found" or leaves a stray \r in every argument.
+*.sh text eol=lf
