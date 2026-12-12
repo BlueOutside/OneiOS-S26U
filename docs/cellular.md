@@ -223,7 +223,9 @@ Phone proof commands (when ready for a cellular session on SM-S928B):
 - The S26 Ultra (`SM-S948B`, `m3q`) carries `cell-iradio=1` in its row since 2026-12-12: its own session enabled the
   native modem bridge and made all ten `pdp_ip` units (`ONEIOS BB: data interfaces: pdp_ip0 .. pdp_ip9, 10 made;
   cellular plumbers IPv4 0, IPv6 0`) but logged no `cell:` line, because the uplink was Wi-Fi and the row carried
-  neither `cell-iradio` nor `wifi-cell-if-no-wifi`. The key is inert until the uplink is the phone's mobile data.
+  neither `cell-iradio` nor `wifi-cell-if-no-wifi`. The key is inert until the uplink is the phone's mobile data; the
+  device-tree switch that decides whether the guest has a modem at all is in "The S26 Ultra (`SM-S948B`, `m3q`,
+  SM8850)" below.
 - The first mobile-data session (not booted yet): in One UI enable a SIM or eSIM profile and Mobile data, turn Wi-Fi
   off, `oneios-tool phone conf set wifi-cell-if-no-wifi=1` (and `cell-iradio=1` for the IRadio lines), then switch.
   Proof lines in `xnuhost.log`: `net: the phone's IPv4 interfaces at the start: ... rmnet_dataN ...`, `wifi: One UI had
@@ -284,3 +286,61 @@ mutations are separate work. Host tests are not proof that the Samsung firmware 
 References: [GSMA SGP.22](https://www.gsma.com/solutions-and-impact/technologies/esim/esim-specification/),
 [libqmi UIM wire schema](https://github.com/linux-mobile-broadband/libqmi/blob/main/data/qmi-service-uim.json),
 [lpac ES10c interoperability reference](https://github.com/estkme-group/lpac/blob/main/euicc/es10c.c).
+
+## The S26 Ultra (`SM-S948B`, `m3q`, SM8850): the guest's cellular state (2026-12-12)
+
+Section 9's note on this phone's `cell-iradio` key is about the IRadio path only. This section is the whole of it: which
+switch decides whether the guest has a modem at all, what the switches that exist are read by, and what is still
+unverified on `24B156`. Nothing here is new work.
+
+1. **No modem in the guest, by configuration.** `/baseband` is written into the device tree only when the loader's
+   `native_cellular` is set (`runtime/loader/src/machine.rs:886-891`: `compatible baseband,n41`, `device_type baseband`,
+   `class 3`, `imeisv 13`); the field is off in a fresh machine (`:250`, `:352`). Without the node launchd refuses
+   `com.apple.CommCenter.plist` and loads `com.apple.CommCenter-noncellular.plist` under the same label (section 2,
+   [userland.md](userland.md) section 10), so CoreTelephony has no radio module: no SIM, no bars, no Cellular pane, no
+   `CellularPlanDaemon.xpc`. The image contract states that absence on purpose:
+   `userland/config/device-iphone18,2.toml:85-87` (`[adt.absent] baseband`, "with the node CommCenter starts the
+   baseband path and aborts"). So "no modem at all" is this phone's configured behaviour, not a fault in it — and the
+   baseband classes it would open are linked into the kernel all the same (`oneios-tool kernel gen baseband`,
+   `kernel/patches/oneios-hosted/baseband/OneiOSBaseband.cpp`, started only by the `oneios-native-cellular=1` boot
+   argument, `:1147`).
+2. **The switch that would change it, and why it does not move by itself.** `native-cellular`
+   (`runtime/xnuhost/src/config.rs:981-982`, `:1730`) is unset in `galaxy-s26-ultra`'s row
+   (`runtime/bridges/hw/host_device.rs:388-435`), so `native_cellular_choice`
+   (`runtime/xnuhost/src/session/board.rs:1534-1541`) takes the automatic path: on only when both halves pass. Host
+   half, `native_cellular_host_status` (`runtime/xnuhost/src/session/bridges.rs:819-854`): the hardware test matches
+   SM-S948`*`/`m3q`/`SM8850` (`:803-814`), and the rest needs Android, the bridges, **Takeover**, an uplink that is not
+   `wifi=cell`, Android 17, and `pidof system_server` exiting 1. Guest half, `board.rs:470-486`: iOS `24A446` or
+   `24B156` (`:1544-1547`), the `oneios-baseband-abi-v1` marker in the kernel, and no Apple `AppleBaseband*` kext in the
+   collection. A session in `session-mode=hosted` fails the `system_server` test whatever the row says — and the
+   switch always passes its own `--set session-mode=` ([s26.md](s26.md), "The 2026-12-11 session") — which is why a
+   hosted S26 Ultra session has no modem however the row is set.
+3. **What the log says, and what silence means.** `cellular: native modem bridge enabled`
+   (`runtime/xnuhost/src/session/bridges.rs:1061`) is the bridge coming up; `cellular: keeping existing network path
+   (<why>)` (`runtime/xnuhost/src/session/board.rs:494`) is it not, with the reason. The second line is printed for
+   this phone since 2026-12-12 (`board.rs:490`); before that the S26 Ultra was not in the arm at all, so the silence
+   of the 2026-12-11 session says nothing about the modem.
+4. **`cell-iradio=1` in the row is inert until the uplink is the phone's mobile data.** It is read only inside the
+   `Wifi::Cell` arm (`runtime/xnuhost/src/session/bridges.rs:1210`), and the row deliberately does not set
+   `wifi-cell-if-no-wifi` (`runtime/bridges/hw/host_device.rs:358-366`): that key would move every session onto mobile
+   data as soon as One UI loses Wi-Fi. The row is therefore a one-key opt-in, not two — `oneios-tool phone conf set
+   wifi-cell-if-no-wifi=1` (or `wifi=cell`) makes the IRadio client run and print the `cell:` line, and without it the
+   key is never consulted. The command line and the image set outrank the row, so `--set cell-iradio=0` turns it off
+   (`config.rs:2275-2278`); `ONEIOS_CELL_IRADIO` alone does not, because a row's `Some(true)` is what `env_or_conf`
+   returns first (`bridges.rs:578-580`). Galaxy S26 sets both keys (`host_device.rs:474-475`) because it took the
+   automatic fallback.
+5. **The native bridge and the existing fallback are exclusive.** Enabling it sets
+   `config.wifi_cell_if_no_wifi = Some(false)` (`bridges.rs:1060`): while the native modem owns cellular, `wifi=cell`
+   cannot also carry data, so a session started on mobile data whose interface match fails has no data path at all.
+   That is the price of turning it on, and the reason it stays off by default here.
+6. **The open item on `24B156` is the interface match.** The kernel publishes `ABPInterfaceProtocol` (the interface's
+   name) and `ABPInterfaceUnit` (a guessed 0) and compares both
+   (`kernel/patches/oneios-hosted/baseband/OneiOSBaseband.cpp:484-485`, `:495-501`); the compare exists because without
+   it every lookup matched every interface and all of CommCenter's channels landed on the first one (`:492-493`).
+   `24B156`'s `libIOABP` carries no `ABPInterfaceUnit` string, and `compareProperty` answers true for a key the
+   caller's dictionary does not carry, so the lookup should still match — **unverified**, and the exact point where
+   the 2026-12-10 boot stopped (`host state: link 0, stage 0` throughout, no `opens interface` line; see the section
+   above). One Takeover boot settles it: `<proc> opens interface qmux1 (user client type N)`
+   (`OneiOSBaseband.cpp:535`) and then `host state: link 1, stage 3` (`:1094`). The same log carrying
+   `oneios-baseband-abi-v1: 14 operating interfaces published` (`:1226`) without those two lines is the match failing,
+   not the bridge.
