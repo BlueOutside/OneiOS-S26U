@@ -355,6 +355,15 @@ static TABLE: [HostDevice; 14] = [
     // added daemons are the ones galaxy-s26 turns off with no loss: biom, modelcatalogd, analyticsd, photoanalysisd,
     // suggestd, siriknowledged, spotlightknowledged, spotlightknowledged.updater, tipsd, triald, tailspind,
     // followupd, gamed, parsec-fbf.
+    // cell-iradio=1 (2026-12-12): in a session whose uplink is the phone's mobile data (wifi=cell, or
+    // wifi-cell-if-no-wifi=1 with One UI's Wi-Fi off) xnuhost becomes rild's IRadio client for the READY SIM's slot and
+    // logs the registration it gets back. It does nothing while the uplink is Wi-Fi, and galaxy-s26 (the same SM8850)
+    // carries it. This phone's 2026-12-12 session had the native modem bridge enabled and made all 10 pdp_ip units
+    // ("cellular: native modem bridge enabled", "ONEIOS BB: data interfaces: pdp_ip0 .. pdp_ip9, 10 made; cellular
+    // plumbers IPv4 0, IPv6 0") but no `cell:` line at all, because the session's uplink was Wi-Fi and the row carried
+    // neither key. wifi-cell-if-no-wifi=1 is deliberately NOT a default here: it would move the session onto mobile
+    // data whenever One UI loses Wi-Fi; `oneios-tool phone conf set wifi-cell-if-no-wifi=1` is the per-session opt-in
+    // (docs/cellular.md 9).
     // oneios-audio-curve-db=60 (2026-12-12): the speaker curve's depth, in dB. This phone's own session applied -9.0 dB
     // at half volume and -15.5 dB at the slider's floor (step 44 of 128, "DroidVMAudio: speaker volume 44 of 128 (-15.5 dB
     // applied)"), far past an iPhone's speaker at the same slider position, and the owner heard it at the bottom of the
@@ -407,6 +416,7 @@ static TABLE: [HostDevice; 14] = [
             "thermal-cap-dwell-ms=60000",
             "hz=120",
             "clocks-top=hardware",
+            "cell-iradio=1",
             "boot-args-add=oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd,com.apple.biomed,com.apple.modelcatalogd,com.apple.analyticsd,com.apple.photoanalysisd,com.apple.suggestd,com.apple.siriknowledged,com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,com.apple.tipsd,com.apple.triald,com.apple.tailspind,com.apple.followupd,com.apple.gamed,com.apple.parsec-fbf oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-audio-curve-db=60 oneios-prox=1 oneios-baro=1 oneios-fault-around=8",
         ],
         env: &[

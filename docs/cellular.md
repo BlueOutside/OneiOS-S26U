@@ -220,6 +220,10 @@ Host tests (2026-12-06):
 
 Phone proof commands (when ready for a cellular session on SM-S928B):
 - Beside One UI (read-only): `oneios-tool phone sim` / `oneios-tool phone sim esim` / `oneios-tool phone sim probe --binary <path-to-cellctl>`
+- The S26 Ultra (`SM-S948B`, `m3q`) carries `cell-iradio=1` in its row since 2026-12-12: its own session enabled the
+  native modem bridge and made all ten `pdp_ip` units (`ONEIOS BB: data interfaces: pdp_ip0 .. pdp_ip9, 10 made;
+  cellular plumbers IPv4 0, IPv6 0`) but logged no `cell:` line, because the uplink was Wi-Fi and the row carried
+  neither `cell-iradio` nor `wifi-cell-if-no-wifi`. The key is inert until the uplink is the phone's mobile data.
 - The first mobile-data session (not booted yet): in One UI enable a SIM or eSIM profile and Mobile data, turn Wi-Fi
   off, `oneios-tool phone conf set wifi-cell-if-no-wifi=1` (and `cell-iradio=1` for the IRadio lines), then switch.
   Proof lines in `xnuhost.log`: `net: the phone's IPv4 interfaces at the start: ... rmnet_dataN ...`, `wifi: One UI had

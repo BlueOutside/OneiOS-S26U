@@ -1814,6 +1814,7 @@ fn host_device() {
     c.ram_session_reserve = off.ram_session_reserve;
     c.ram_fit = off.ram_fit;
     c.clocks_top_oneui = false;
+    c.cell_iradio = off.cell_iradio;
     c.thermal_cap_uclamp_max = None;
     c.thermal_cap_dwell_ms = 0;
     c.boot_args = off.boot_args.clone();
@@ -1870,6 +1871,7 @@ fn host_device() {
     c.ram_fit = off.ram_fit;
     c.hz = off.hz;
     c.clocks_top_oneui = false;
+    c.cell_iradio = off.cell_iradio;
     c.thermal_cap_uclamp_max = None;
     c.thermal_cap_dwell_ms = 0;
     c.boot_args = off.boot_args.clone();
