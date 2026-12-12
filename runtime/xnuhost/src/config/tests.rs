@@ -1843,7 +1843,7 @@ fn host_device() {
     assert!(!fallback.s26_gpu_refresh_budget && !fallback.s26_gpu_blob_prep);
     assert!(
         c.host_line.contains("thermal-cap-uclamp-max=448, thermal-cap-dwell-ms=60000, hz=120, clocks-top=hardware")
-            && c.host_line.contains("ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"),
+            && c.host_line.contains("ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_AUDIO_HOST_VOLUME=60%, ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"),
         "{}",
         c.host_line
     );

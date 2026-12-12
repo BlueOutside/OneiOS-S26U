@@ -355,6 +355,11 @@ static TABLE: [HostDevice; 14] = [
     // added daemons are the ones galaxy-s26 turns off with no loss: biom, modelcatalogd, analyticsd, photoanalysisd,
     // suggestd, siriknowledged, spotlightknowledged, spotlightknowledged.updater, tipsd, triald, tailspind,
     // followupd, gamed, parsec-fbf.
+    // oneios-audio-curve-db=60 (2026-12-12): the speaker curve's depth, in dB. This phone's own session applied -9.0 dB
+    // at half volume and -15.5 dB at the slider's floor (step 44 of 128, "DroidVMAudio: speaker volume 44 of 128 (-15.5 dB
+    // applied)"), far past an iPhone's speaker at the same slider position, and the owner heard it at the bottom of the
+    // scale ("way too loud at 1%"). 60 dB deep is -15 dB at half and -58 dB at the floor, and it keeps the shape iOS
+    // expects. The default stays 36, the curve every other phone measured, so only this row moves.
     // gpu-anim-hold-ms=1200 and cpu-ui-hold-ms=250 stay as they were (the S24 Ultra's validated ramp): galaxy-s26's
     // 400/100 were measured on a 1080x2340 panel, and this panel is 1440x3120, 1.8x the pixels for the same GPU.
     // width=1179, height=2556, scale=3, artwork-subtype=2556 [F 2026-12-11]: the panel natively gives a 480x1040-point
@@ -402,7 +407,7 @@ static TABLE: [HostDevice; 14] = [
             "thermal-cap-dwell-ms=60000",
             "hz=120",
             "clocks-top=hardware",
-            "boot-args-add=oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd,com.apple.biomed,com.apple.modelcatalogd,com.apple.analyticsd,com.apple.photoanalysisd,com.apple.suggestd,com.apple.siriknowledged,com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,com.apple.tipsd,com.apple.triald,com.apple.tailspind,com.apple.followupd,com.apple.gamed,com.apple.parsec-fbf oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1 oneios-fault-around=8",
+            "boot-args-add=oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd,com.apple.biomed,com.apple.modelcatalogd,com.apple.analyticsd,com.apple.photoanalysisd,com.apple.suggestd,com.apple.siriknowledged,com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,com.apple.tipsd,com.apple.triald,com.apple.tailspind,com.apple.followupd,com.apple.gamed,com.apple.parsec-fbf oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-audio-curve-db=60 oneios-prox=1 oneios-baro=1 oneios-fault-around=8",
         ],
         env: &[
             "ONEIOS_BRIGHT_MAX=2300",

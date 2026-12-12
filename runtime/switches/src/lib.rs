@@ -706,6 +706,13 @@ pub const SWITCHES: &[Switch] = &[
          steps (quiet), as before.",
     ),
     text(
+        arg("oneios-audio-curve-db", Kind::Int { min: 12, max: 90 }, "36", None),
+        "Audio",
+        "Volume curve depth",
+        "How deep the speaker's -36..0 dB curve goes, in dB: 36 is the measured curve (half volume -9 dB), 60 is half \
+         -15 dB and the slider's floor -58 dB. The dB is taken off the -64..0 dB table at its nearest 0.5 dB entry.",
+    ),
+    text(
         arg("oneios-codec-irq", BOOL, "1", Some("0")),
         "Video",
         "Video codec on interrupts",
