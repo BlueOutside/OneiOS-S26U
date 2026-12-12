@@ -171,8 +171,9 @@ static void range(id self, SEL selector, Range asked) {
 __attribute__((constructor)) static void oneiosDisplayLinks() {
     using namespace oneios_display_links;
     if (!strcmp(getprogname(), "backboardd")) return;   // the render server runs no UIKit animations
-    char args[1024] = {};
-    size_t size = sizeof(args) - 1;
+    // 4096: the hosted BOOT_LINE_LENGTH is 4096; a smaller buffer makes sysctlbyname answer ENOMEM (see ScreenRecord.inc).
+    char args[4096] = {};
+    size_t size = sizeof args;
     if (!sysctlbyname("kern.bootargs", args, &size, nullptr, 0) && strstr(args, "oneios-dl-full=0")) return;
     Class link = objc_getClass("CADisplayLink");
     if (!link) return;

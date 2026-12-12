@@ -52,8 +52,9 @@ static void added(const struct mach_header *, intptr_t) { (void)hook(); }
 
 __attribute__((constructor)) static void oneiosSnapshotFormat() {
     if (strcmp(getprogname(), "SpringBoard")) return;
-    char args[1024] = {};
-    size_t size = sizeof(args) - 1;
+    // 4096: the hosted BOOT_LINE_LENGTH is 4096; a smaller buffer makes sysctlbyname answer ENOMEM (see ScreenRecord.inc).
+    char args[4096] = {};
+    size_t size = sizeof args;
     if (!sysctlbyname("kern.bootargs", args, &size, nullptr, 0) && strstr(args, "oneios-snapshot-astc=1")) return;
     if (oneios_snapshots::hook()) return;
     os_log(OS_LOG_DEFAULT, "OneiOS snapshots: no XBApplicationSnapshotManifestImpl yet: tried again as images load");

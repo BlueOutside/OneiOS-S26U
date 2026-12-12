@@ -739,8 +739,14 @@ static bool installGate(char *why, size_t whySize) {
 }
 
 static bool bootWord(const char *word) {
-    char args[1100] = {};
-    size_t size = sizeof args - 1;
+    // The whole line and not a few hundred bytes: sysctlbyname answers ENOMEM when the boot arguments are longer than
+    // the buffer, and a failed read is indistinguishable from "the word is absent" below. The hosted kernel's
+    // BOOT_LINE_LENGTH is 4096 (kernel/patches/oneios-hosted/0130-boot-line-4096.patch; xnuhost prints
+    // "boot-args: N bytes; the kernel takes 4095"), so a fixed 1024/1100-byte buffer read nothing at all once the line
+    // grew past it - which is what kept this scaler, and every other boot-argument switch in this plug-in, switched off
+    // in every process. sizeof args, not one less: the value includes its NUL.
+    char args[4096] = {};
+    size_t size = sizeof args;
     if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) != 0) return false;
     const size_t length = strlen(word);
     for (const char *at = strstr(args, word); at; at = strstr(at + 1, word)) {
@@ -846,7 +852,13 @@ static void install() {
 }  // namespace oneios_screenrec
 
 __attribute__((constructor)) static void oneiosScreenRecord() {
-    if (strcmp(getprogname(), "backboardd")) return;
+    // One line per process that loads the plug-in, before any of install()'s gates: it tells "the plug-in's
+    // constructors never run on this port" apart from "they run and a gate below refuses", which no other OneiOS line
+    // can, and it reports the switch as the boot arguments really hold it. Inert in every other way.
+    const char *who = getprogname();
+    os_log(OS_LOG_DEFAULT, "OneiOS screenrec: plug-in loaded in %{public}s, oneios-screenrec=1 %{public}s",
+           who ? who : "(no name)", oneios_screenrec::bootWord("oneios-screenrec=1") ? "seen" : "not seen");
+    if (!who || strcmp(who, "backboardd")) return;
     oneios_screenrec::install();
 }
 #endif  // ONEIOS_SCREENREC_CORE_ONLY
