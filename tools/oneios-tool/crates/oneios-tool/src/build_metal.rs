@@ -868,9 +868,33 @@ fn rt_test(work: &Path, source: &Path, jobs: usize) -> Result<()> {
     )
 }
 
+/// The pinned toolchain in the rt source's `rust-toolchain.toml` needs `rust-src`, because the bridge is built with
+/// `-Z build-std=std,panic_unwind`. rustup installs a channel named by a toolchain file on first use with its default
+/// profile, which carries no rust-src, so the build then stops on a missing library/Cargo.lock; the metal-plugin job of
+/// 2026-12-12 stopped exactly there ("rustup component add rust-src --toolchain nightly-2026-11-03-aarch64-apple-darwin")
+/// after 6 minutes of staging. Best effort on purpose: a host whose rustc is not rustup's has nothing to add, and the
+/// build that follows reports what is really missing.
+fn ensure_rust_src(source: &Path) {
+    let Ok(text) = fs::read_to_string(source.join("rust-toolchain.toml")) else { return };
+    let channel = text.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("channel")?.trim_start().strip_prefix('=')?.trim();
+        Some(rest.trim_matches(|c| c == '"' || c == '\'').to_string())
+    });
+    let Some(channel) = channel else { return };
+    let status = Command::new("rustup")
+        .args(["component", "add", "rust-src", "--toolchain", &channel])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !matches!(status, Ok(status) if status.success()) {
+        say(&format!("metal-rt: could not add rust-src to {channel} (the bridge build needs it)"));
+    }
+}
+
 fn rt_ios_at(root: &Path, work: &Path, out: &Path, jobs: usize) -> Result<()> {
     let source = work.join("src");
     rt_ensure_source(root, work, &source)?;
+    ensure_rust_src(&source);
     rt_manifest(root, work, &source, jobs)?;
     job::step("Metal RT iOS bridge");
     let ios = IosEnv::load(root)?;
