@@ -213,6 +213,13 @@ impl<'a> MetalBuild<'a> {
         ] {
             sync_tree(&self.external.join(source), &self.staged.join(destination), true)?;
         }
+        // OneiOS's patches of the pinned AdrenoMetal (patches/adrenometal) apply to the staged copy the add-on compiles,
+        // never to external/; sync_tree above replaces that copy every run, so each patch applies once per stage.
+        for patch in patch_files(&self.here.join("patches/adrenometal"))? {
+            let what = format!("apply {}", patch.display());
+            checked(self.git(&self.staged.join("drivers/AdrenoMetal")).arg("apply").arg(&patch), &what)?;
+            say(&format!("applied {} to AdrenoMetal", patch.file_name().unwrap_or_default().to_string_lossy()));
+        }
         let meson = find_tool("meson").ok_or("metal: no meson in PATH")?;
         symlink(&meson, &self.staged.join(".cache/mesa-venv/bin/meson"))?;
         if self.ios.host == "Darwin" {
