@@ -424,6 +424,10 @@ struct Counts {
     last_prox_raw: AtomicU64,
     refused: AtomicU64,
     coalesced: AtomicU64,
+    /// The last accelerometer and gyroscope samples as the hub gave them (f32 bits), so the 60 s line can show what the
+    /// guest is being handed: authorotation needs the vector to turn with the phone (2026-12-12, rotation broken).
+    last_accel: [AtomicU64; 3],
+    last_gyro: [AtomicU64; 3],
     requested_rate: [AtomicU64; 6],
     physical_rate: [AtomicU64; 6],
 }
@@ -955,6 +959,9 @@ impl Hub {
                     match kind {
                         Kind::Accel => {
                             m.accel = three(&v);
+                            for (a, x) in self.counts.last_accel.iter().zip(m.accel) {
+                                a.store(u64::from(x.to_bits()), Relaxed);
+                            }
                             if let Some(f) = &listeners.motion {
                                 match cadence {
                                     Some(c) => {
@@ -970,6 +977,9 @@ impl Hub {
                         Kind::Gyro => {
                             m.gyro = three(&v);
                             m.have_gyro = true;
+                            for (a, x) in self.counts.last_gyro.iter().zip(m.gyro) {
+                                a.store(u64::from(x.to_bits()), Relaxed);
+                            }
                         }
                         Kind::Mag => {
                             m.mag = three(&v);
@@ -1056,6 +1066,27 @@ impl Hub {
             0 | 1 => String::new(),
             n => format!(" ({n} floats)"),
         };
+        // The last motion sample the hub gave and what the guest is handed for it: rotation is computed by the guest from
+        // the accelerometer, so a vector that does not turn with the phone leaves CoreMotion at portrait for ever (the
+        // S26 Ultra's 2026-12-12 session: every two seconds "Updating device orientation from CoreMotion to: portrait").
+        let last = |a: &[AtomicU64; 3]| [0, 1, 2].map(|i| f32::from_bits(a[i].load(Relaxed) as u32));
+        let (acc, gyr) = (last(&c.last_accel), last(&c.last_gyro));
+        let guest = axes(&Motion { accel: acc, gyro: gyr, ..Default::default() });
+        extra.push_str(&format!(
+            "; last accel {:.2} {:.2} {:.2} m/s2, gyro {:.1} {:.1} {:.1} deg/s -> guest accel {} {} {}, gyro {} {} {}",
+            acc[0],
+            acc[1],
+            acc[2],
+            gyr[0].to_degrees(),
+            gyr[1].to_degrees(),
+            gyr[2].to_degrees(),
+            guest[0],
+            guest[1],
+            guest[2],
+            guest[3],
+            guest[4],
+            guest[5]
+        ));
         br_info!(
             "sensors: 60 s: accelerometer {}, gyroscope {}, magnetometer {} samples; {} motion frames to the guest at \
              most {} Hz, {} dropped (the guest had no buffers); light {} readings, last {}.{:03} lux{light_floats}; \
