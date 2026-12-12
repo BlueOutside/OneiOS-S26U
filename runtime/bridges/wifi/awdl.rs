@@ -17,10 +17,11 @@ use super::p2p::{OUI_GOOGLE, WONDER_IFNAME};
 use super::proto::{self, *};
 use super::wonder::{
     caps_reply, freq_ok, mac_reply, mac_tsf_reply, radiotap_rx, radiotap_tx, set_bssid_filter, set_channel_schedule,
-    set_feature, set_fixed_tx_rate, set_frequency, set_regulatory, AwdlKind, ChannelScheduleReq, WonderMacTsf,
-    WonderOps, WonderScheduleEntry, AWDL_BSSID, WONDER_CMD_GET_CAP, WONDER_CMD_GET_IF_MAC_ADDR, WONDER_CMD_GET_MAC_TSF,
-    WONDER_CMD_SET_CHANNEL_SCHEDULE_REQ, WONDER_CMD_SET_FEATURES, WONDER_CMD_SET_FILTER, WONDER_CMD_SET_FIXED_TX_RATE,
-    WONDER_CMD_SET_FREQUENCY, WONDER_CMD_SET_REGULATORY, WONDER_FEATURE_CH_HOPPING,
+    set_feature, set_fixed_tx_rate, set_frequency, set_regulatory, set_station_info_new, AwdlKind, ChannelScheduleReq,
+    WonderMacTsf, WonderOps, WonderScheduleEntry, AWDL_BSSID, WONDER_CMD_GET_CAP, WONDER_CMD_GET_IF_MAC_ADDR,
+    WONDER_CMD_GET_MAC_TSF, WONDER_CMD_SET_CHANNEL_SCHEDULE_REQ, WONDER_CMD_SET_FEATURES, WONDER_CMD_SET_FILTER,
+    WONDER_CMD_SET_FIXED_TX_RATE, WONDER_CMD_SET_FREQUENCY, WONDER_CMD_SET_REGULATORY, WONDER_CMD_SET_STATION_INFO,
+    WONDER_FEATURE_CH_HOPPING,
 };
 use crate::hal::binder::{last_errno, strerror};
 use crate::proto::wire::Wire;
@@ -33,6 +34,8 @@ use std::time::{Duration, Instant};
 use xh_core::thread::lock;
 
 const CMD_QUEUE_MAX: usize = 128;
+/// Wonder's own peer table: `wlan_hdd_wondertap_set_station_info` keeps at most six (`"%s: max peers %d reached"`).
+const PEER_MAX: usize = 6;
 
 /// Parse an incoming guest Ethernet control frame header, returning `(msg_kind, payload)`.
 pub fn parse_guest_control(frame: &[u8]) -> Option<(u16, &[u8])> {
@@ -95,12 +98,86 @@ struct Active {
     rx_dropped: u64,
     retunes: u64,
     retune_errors: u64,
+    /// The peer MACs Wonder was asked for through `SET_STATION_INFO` NEW (the driver's table holds [`PEER_MAX`]), and how
+    /// many of those it refused. A MAC is recorded whether or not Wonder took it: a refusal is counted once and never
+    /// retried, so a refused command cannot turn into a loop.
+    peers: [[u8; 6]; PEER_MAX],
+    peer_count: u8,
+    peer_refusals: u32,
     last_stats_at: Instant,
     last_stats_tx_action: u64,
     last_stats_tx_data: u64,
     last_stats_rx_action: u64,
     last_stats_rx_data: u64,
     last_stats_rx_unicast_data: u64,
+}
+
+impl Active {
+    fn has_peer(&self, mac: [u8; 6]) -> bool {
+        self.peers[..self.peer_count as usize].contains(&mac)
+    }
+
+    /// Keep `mac` as one of ours; false when Wonder's table is already full at [`PEER_MAX`].
+    fn remember_peer(&mut self, mac: [u8; 6]) -> bool {
+        let i = self.peer_count as usize;
+        if i == PEER_MAX {
+            return false;
+        }
+        self.peers[i] = mac;
+        self.peer_count += 1;
+        true
+    }
+
+    /// The vdev's teardown drops the driver's peers with it; this keeps the local record honest (a later `enable`
+    /// builds a fresh [`Active`], whose peers start empty).
+    fn forget_peers(&mut self) {
+        self.peers = [[0; 6]; PEER_MAX];
+        self.peer_count = 0;
+    }
+}
+
+/// Ask Wonder for a peer entry for `mac` (vendor subcmd 10, `SET_STATION_INFO` action NEW), once per MAC.
+///
+/// This is the missing half of the data path: with no peer the firmware has nothing to transmit unicast data to, and
+/// `lim_passthru_update_hash_node_info` has no RX hash node for the MAC, so only multicast and management frames come
+/// up — action frames flow, data never does. A frame is never held back here: when Wonder refuses (`-EOPNOTSUPP` before
+/// the vdev is up, `-ENOSPC` past six peers, `-EINVAL` for a MAC it dislikes) the caller goes on exactly as before.
+fn ensure_peer<O: WonderOps>(ops: &mut O, a: &mut Active, mac: [u8; 6], why: &str) {
+    if !a.up || !valid_unicast_mac(mac) || mac == a.vdev_mac || mac == a.guest_awdl_mac || a.has_peer(mac) {
+        return;
+    }
+    if !a.remember_peer(mac) {
+        return; // the driver's table is full: nothing to add, and no retry
+    }
+    let res = set_station_info_new(64, &mac)
+        .ok_or(-libc::ENOMEM)
+        .and_then(|data| ops.vendor(a.ifindex, WONDER_CMD_SET_STATION_INFO, &data));
+    match res {
+        Ok(_) => br_info!(
+            "awdl: peer {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} added (SET_STATION_INFO NEW, {why})",
+            mac[0],
+            mac[1],
+            mac[2],
+            mac[3],
+            mac[4],
+            mac[5]
+        ),
+        Err(e) => {
+            a.peer_refusals += 1;
+            if a.peer_refusals <= 4 {
+                br_error!(
+                    "awdl: peer {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} refused (SET_STATION_INFO NEW, {why}: {}); not retried",
+                    mac[0],
+                    mac[1],
+                    mac[2],
+                    mac[3],
+                    mac[4],
+                    mac[5],
+                    strerror(e)
+                );
+            }
+        }
+    }
 }
 
 /// Pure, synchronous Wonder 1.5 AWDL session over [`WonderOps`]. Teardown is guaranteed on [`disable`] and [`Drop`].
@@ -466,6 +543,9 @@ impl<O: WonderOps> AwdlSession<O> {
                 rx_dropped: 0,
                 retunes: 0,
                 retune_errors: 0,
+                peers: [[0; 6]; PEER_MAX],
+                peer_count: 0,
+                peer_refusals: 0,
                 last_stats_at: Instant::now(),
                 last_stats_tx_action: 0,
                 last_stats_tx_data: 0,
@@ -648,8 +728,14 @@ impl<O: WonderOps> AwdlSession<O> {
                 a.guest_awdl_mac = src;
             }
         }
-        let handle = a.handle;
         let is_data = ((mpdu[0] >> 2) & 3) == 2;
+        if is_data && mpdu.len() >= 10 {
+            // A unicast data MPDU names its peer in addr1: the firmware needs a peer entry to transmit to it, and the RX
+            // hash node that entry brings is what later lets that peer's own data frames up.
+            let dst: [u8; 6] = mpdu[4..10].try_into().expect("6 bytes");
+            ensure_peer(&mut self.ops, a, dst, "tx");
+        }
+        let handle = a.handle;
         let rt = radiotap_tx(mpdu);
         match self.ops.send_frame(handle, &rt) {
             Ok(()) => {
@@ -699,6 +785,11 @@ impl<O: WonderOps> AwdlSession<O> {
             || (a.guest_awdl_mac != [0; 6] && rx.frame.source == a.guest_awdl_mac)
         {
             return None; // drop our own echoed transmissions
+        }
+        if rx.frame.kind == AwdlKind::Action {
+            // A peer's own action frame is how we learn that peer: register it so Wonder has a peer entry for it, which
+            // is what lets that peer's data frames up and ours out.
+            ensure_peer(&mut self.ops, a, rx.frame.source, "rx");
         }
         if rx.mpdu.len() > OW_AWDL_MAX_FRAME {
             a.rx_dropped += 1;
@@ -751,12 +842,13 @@ impl<O: WonderOps> AwdlSession<O> {
 
     /// Idempotent teardown: closes `AF_PACKET`, brings `wonder0` down (closing `wondertap0`), and deletes it.
     pub fn disable(&mut self) -> OwAwdlState {
-        if let Some(a) = self.active.take() {
+        if let Some(mut a) = self.active.take() {
             self.ops.close_frames(a.handle);
             if a.up {
                 let _ = self.ops.set_up(&self.name, false);
             }
             let _ = self.ops.del_iface(a.ifindex);
+            a.forget_peers(); // the vdev took the driver's peers with it
             br_info!(
                 "awdl: Wonder {} closed (tx act {} data {} err {}, rx act {} data {} unicast {} drop {}, retunes {} err {})",
                 self.name,
