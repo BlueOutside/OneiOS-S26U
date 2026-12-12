@@ -3248,14 +3248,22 @@ the "low volume". iOS's own volume could not lower or raise it (above).
   step's gain (a Q16 table, 480 multiplies, nothing at 0 dB) before the transport. It starts at 0 dB; iOS sets its
   own level at its start. Log: `DroidVMAudio: speaker volume N of 128 (-X.Y dB, gain N of 65536), change N: iOS's
   volume, applied here (the host plays at full scale)` (the first 16 changes, then every 64th).
-- **The host at full scale** (`runtime/bridges/audio/aaudio_helper.rs`, `runtime/bridges/README.md`): at the speaker's
-  first open the helper sets the audio policy's index of USAGE_MEDIA on the speaker to its maximum through
+- **The host at the pin** (`runtime/bridges/audio/aaudio_helper.rs`, `runtime/bridges/README.md`): at the speaker's
+  first open the helper sets the audio policy's index of USAGE_MEDIA on the speaker to a pin through
   libaudioclient's `AudioSystem` (the call AudioService makes; looked up by mangled name, the Android 16 form with
   `muted` first), and sets the index it found back when it ends (xnuhost closes its socket). One UI's saved volume is
   in system_server's settings and is not written. [I] If the return kills the namespace before the helper ends,
   system_server's AudioService sets every saved index again as it starts (AOSP's `checkAllAliasStreamVolumes`; not
-  read in One UI's build). `ONEIOS_AUDIO_HOST_VOLUME=keep`, or system_server running (`bridgectl audio` beside One
-  UI): not touched. Only the speaker device (`AUDIO_DEVICE_OUT_SPEAKER`): a headset keeps One UI's index.
+  read in One UI's build). The pin is `ONEIOS_AUDIO_HOST_VOLUME`: unset, empty or `max` is the top of the scale (the
+  2026-11-22 path), `N%` that share of it, `N` an index, `keep` leaves One UI's index alone; anything else is the top
+  (a typo never mutes the phone). system_server running (`bridgectl audio` beside One UI) is never touched. Only the
+  speaker device (`AUDIO_DEVICE_OUT_SPEAKER`): a headset keeps One UI's index. Log: `oneios-audio: host volume: One
+  UI's media volume on the speaker was index N of M; set to T (<how>) for the session`.
+- **The top of the scale is the phone's own loudness** (2026-12-12, S26 Ultra): with the guest's curve at -11.1 dB
+  (step 57 of 128) the owner's session was still "way too loud", because One UI's top media index on this speaker is
+  far past an iPhone's. The `galaxy-s26-ultra` row therefore pins `ONEIOS_AUDIO_HOST_VOLUME=60%` (index 9 of 15 on
+  this phone's scale, about -8 dB below its top) and iOS's curve works from there. No other row sets it: every other
+  device keeps the top of its scale.
 
 **The volume keys:** they go backboardd -> SpringBoard -> MediaExperience's volume up/down -> the same VAD volume set
 that threw; `Volume button client session: None` is normal (no app claimed the buttons). [I] With the control the

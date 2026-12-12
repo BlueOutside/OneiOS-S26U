@@ -109,6 +109,7 @@ fn host_device() {
                     || v.starts_with("ONEIOS_THERMAL_SOC_SAMPLES=")
                     || v.starts_with("ONEIOS_THERMAL_SKIN=")
                     || v.starts_with("ONEIOS_AUDIO_PROBE_PREFILL=")
+                    || v.starts_with("ONEIOS_AUDIO_HOST_VOLUME=")
                     || v.starts_with("ONEIOS_CPU_FAST_FIRST=")
                     || v.starts_with("ONEIOS_CPU_PIN_CORE_CTL=")
                     || v.starts_with("ONEIOS_CPU_ALL_P=")
@@ -343,6 +344,7 @@ fn host_device() {
     for v in [
         "ONEIOS_BRIGHT_MAX",
         "ONEIOS_AUDIO_PROBE_PREFILL",
+        "ONEIOS_AUDIO_HOST_VOLUME",
         "ONEIOS_THERMAL_SOC_TRIPS",
         "ONEIOS_THERMAL_SOC_SAMPLES",
         "ONEIOS_CPU_FAST_FIRST",
@@ -353,17 +355,20 @@ fn host_device() {
     let s26 = host_find("galaxy-s26-ultra").unwrap();
     assert_eq!(
         host_env_describe(s26),
-        "ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_THERMAL_SOC_TRIPS=1, \
-         ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"
+        "ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_AUDIO_HOST_VOLUME=60%, \
+         ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, \
+         ONEIOS_CPU_PIN_CORE_CTL=1"
     );
     host_env_apply(s26);
     assert_eq!(env::var("ONEIOS_BRIGHT_MAX").as_deref(), Ok("2300"));
     assert_eq!(env::var("ONEIOS_AUDIO_PROBE_PREFILL").as_deref(), Ok("1"));
+    assert_eq!(env::var("ONEIOS_AUDIO_HOST_VOLUME").as_deref(), Ok("60%"));
     assert_eq!(env::var("ONEIOS_THERMAL_SOC_TRIPS").as_deref(), Ok("1"));
     assert_eq!(env::var("ONEIOS_THERMAL_SOC_SAMPLES").as_deref(), Ok("3"));
     assert_eq!(env::var("ONEIOS_CPU_FAST_FIRST").as_deref(), Ok("1"));
     assert_eq!(env::var("ONEIOS_CPU_PIN_CORE_CTL").as_deref(), Ok("1"));
     env::remove_var("ONEIOS_AUDIO_PROBE_PREFILL");
+    env::remove_var("ONEIOS_AUDIO_HOST_VOLUME");
     env::remove_var("ONEIOS_THERMAL_SOC_TRIPS");
     env::remove_var("ONEIOS_THERMAL_SOC_SAMPLES");
     env::remove_var("ONEIOS_CPU_FAST_FIRST");
@@ -372,14 +377,15 @@ fn host_device() {
     assert_eq!(
         host_env_describe(s26),
         "ONEIOS_BRIGHT_MAX=2300 not taken (the environment's 1000), ONEIOS_AUDIO_PROBE_PREFILL=1, \
-         ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, \
-         ONEIOS_CPU_PIN_CORE_CTL=1"
+         ONEIOS_AUDIO_HOST_VOLUME=60%, ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, \
+         ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"
     );
     host_env_apply(s26);
     assert_eq!(env::var("ONEIOS_BRIGHT_MAX").as_deref(), Ok("1000"));
     for v in [
         "ONEIOS_BRIGHT_MAX",
         "ONEIOS_AUDIO_PROBE_PREFILL",
+        "ONEIOS_AUDIO_HOST_VOLUME",
         "ONEIOS_THERMAL_SOC_TRIPS",
         "ONEIOS_THERMAL_SOC_SAMPLES",
         "ONEIOS_CPU_FAST_FIRST",
@@ -414,14 +420,16 @@ fn host_device() {
         line,
         "host: galaxy-s26-ultra, matched by ro.product.model=SM-S948B; read: ro.product.model=SM-S948B \
          ro.product.device=(none) ro.board.platform=(none) ro.soc.model=SM8850 ro.soc.manufacturer=QTI; defaults: \
-         ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_THERMAL_SOC_TRIPS=1, \
-         ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1, \
+         ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_AUDIO_HOST_VOLUME=60%, \
+         ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, \
+         ONEIOS_CPU_PIN_CORE_CTL=1, \
          hw-backend-haptics=treble, hw-backend-fallback=1"
     );
     assert!(hw.one[Bridge::Backlight as usize] == Backend::Treble && hw.all == Backend::Unset);
     for v in [
         "ONEIOS_BRIGHT_MAX",
         "ONEIOS_AUDIO_PROBE_PREFILL",
+        "ONEIOS_AUDIO_HOST_VOLUME",
         "ONEIOS_THERMAL_SOC_TRIPS",
         "ONEIOS_THERMAL_SOC_SAMPLES",
         "ONEIOS_CPU_FAST_FIRST",

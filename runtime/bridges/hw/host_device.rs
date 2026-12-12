@@ -407,6 +407,10 @@ static TABLE: [HostDevice; 14] = [
         env: &[
             "ONEIOS_BRIGHT_MAX=2300",
             "ONEIOS_AUDIO_PROBE_PREFILL=1",
+            // 2026-12-12: the speaker stream is pinned to 60% of One UI's media index, not its top. The owner's session
+            // on this phone found the top of the scale far past an iPhone's even with the guest's curve at -11.1 dB
+            // (step 57), so iOS's curve now works from 60% (about -8 dB below the top on this scale) up.
+            "ONEIOS_AUDIO_HOST_VOLUME=60%",
             "ONEIOS_THERMAL_SOC_TRIPS=1",
             "ONEIOS_THERMAL_SOC_SAMPLES=3",
             "ONEIOS_CPU_FAST_FIRST=1",
