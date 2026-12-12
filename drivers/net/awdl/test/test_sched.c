@@ -476,10 +476,14 @@ static void switch_test_search_windows(uint16_t infra_mhz)
     }
 }
 
-static unsigned switch_first_slot_illegal(const struct awdl_core *core, unsigned mask)
+static unsigned switch_first_slot_illegal(const struct awdl_core *core, unsigned mask, uint8_t ap)
 {
     const uint8_t first = awdl_core_sequence(core)[0].number;
     const unsigned bit = first == 6 ? 1u : first == 44 ? 2u : first == 149 ? 4u : 0u;
+    // A non-social channel is only ever ours when it is the access point's, which needs no retune and is where a peer on
+    // the same network already is (an iPad Air on iOS 27 advertises 48 there beside a 48 access point, 2026-12-12).
+    if (!bit && first && first == ap)
+        return 0;
     return !(bit & mask);
 }
 
@@ -521,14 +525,14 @@ static void switch_test_first_slot(void)
             struct awdl_core *core = switch_first_slot_core(infra, mask);
             for (unsigned pass = 0; pass < 48; ++pass) {
                 awdl_core_timer(core, period * pass);
-                illegal += switch_first_slot_illegal(core, mask);
+                illegal += switch_first_slot_illegal(core, mask, (uint8_t)channel);
             }
             awdl_core_stop(core);
             free(core);
             core = switch_first_slot_core(infra, mask);
             switch_hear_peer_on(core, mask & 1u ? 6 : mask & 2u ? 44 : 149, period);
             SCHECK(awdl_core_role(core) == AWDL_ROLE_FOLLOWER);
-            illegal += switch_first_slot_illegal(core, mask);
+            illegal += switch_first_slot_illegal(core, mask, (uint8_t)channel);
             awdl_core_stop(core);
             free(core);
             if (illegal)
@@ -681,7 +685,8 @@ static void switch_test_traffic_schedule(void)
     const size_t length = awdl_core_build_af(peer, AWDL_SUBTYPE_MIF, 0, frame, sizeof frame);
     const struct awdl_rx_meta meta = {0, 5745, -55};
     awdl_core_rx(core, frame, length, &meta);
-    SCHECK(awdl_slots_away(switch_installed, 5180) == 4);
+    // Slot 0 is the access point's own channel (36 here), so it does not count as away; three social slots do.
+    SCHECK(awdl_slots_away(switch_installed, 5180) == 3);
     SCHECK(!switch_installed[1].number && !switch_installed[3].number && !switch_installed[9].number &&
            !switch_installed[11].number);
 
@@ -699,7 +704,7 @@ static void switch_test_traffic_schedule(void)
 
     switch_awdl_core_set_channels(core, 7, 1800);
     switch_awdl_core_set_traffic(core, 0, 2000);
-    SCHECK(awdl_slots_away(switch_installed, 5180) == 4);
+    SCHECK(awdl_slots_away(switch_installed, 5180) == 3);
     SCHECK(!switch_installed[1].number && !switch_installed[3].number && !switch_installed[9].number &&
            !switch_installed[11].number);
     awdl_core_stop(peer);

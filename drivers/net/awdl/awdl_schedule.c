@@ -296,9 +296,17 @@ static void build(struct awdl_core *c)
                                 ? (struct awdl_chan){channel, awdl_opclass_20mhz(channel)}
                                 : (struct awdl_chan){0, 0};
         }
-        // macOS drops a peer's whole frame when slot 0 of its sequence is empty; other empty slots are accepted.
+        // macOS drops a peer's whole frame when slot 0 of its sequence is empty; other empty slots are accepted. An iPad
+        // Air on iOS 27 (2026-12-12, beside an access point on channel 48) advertises 48 there, and slot 0 is where AWDL
+        // puts its multicast: our stand-in social channel sent every Bonjour record to a channel the peer was not on, and
+        // discovery stayed empty while the action frames met. So slot 0 takes the access point's own channel, which both
+        // ends are already tuned to, and only falls back to a social one when there is no access point.
         if (!c->cfg.seq[0].number && c->switch_legal_channels) {
-            const uint8_t channel = secondary_social(c->switch_legal_channels);
+            const uint8_t ap = c->infra_mhz ? awdl_chan_of_freq(c->infra_mhz).number : 0;
+            // The access point's channel needs no retune, so it is always ours to use; a social one that the mask leaves
+            // out is not, and it would also go out in the map we advertise.
+            const int ap_usable = ap && (!social_bit(ap) || (social_bit(ap) & c->switch_legal_channels));
+            const uint8_t channel = ap_usable ? ap : secondary_social(c->switch_legal_channels);
             c->cfg.seq[0] = (struct awdl_chan){channel, awdl_opclass_20mhz(channel)};
         }
     }
