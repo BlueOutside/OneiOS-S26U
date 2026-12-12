@@ -1473,6 +1473,15 @@ no `AGX*` user-client call from backboardd). Now:
   `native_ram_block_gpu_addon` in `gpu/OneiOSAdreno.cpp` finds it). The kernel writes its files into Data first, so a
   rebuilt plug-in needs no new seed. Its CDHashes must still be in the image's `overlay/userland/owner-trust.json` (or
   folded in from `<runtime>/kernel/gpuaddon.cdhashes` on the runtime fallback).
+- The sidecar must come from the same tree as the kernel. A plug-in built from another revision loads, and then the
+  kernel's hand-off to its user-space half faults within a minute of the first `oneios-gpu-open`:
+  `PAC failure from kernel with DA key while authing x16 at pc 0x000000200413e9ac` (the pc is a guest user address —
+  the kernel branched through a pointer that pointed into user space) or `Invalid spinlock … <0x0 0x0>
+  @locks_arm.c:343` just after `drm2kgsl: context N: power constraint off` (S26 Ultra, 2026-12-12, takeover and
+  hosted alike; the same kernel booted fine with the sidecar built from its own tree). Rebuild the bundle from the
+  branch (`build guest metal`), merge it into the staged sidecar — `oneios-tool ios addon OUT --merge <staged
+  sidecar> --metal <new bundle> --replace`, then `phone addon OUT` — and boot again. `sheng-gpu-addon=0` is the safe
+  state while a sidecar is suspect: the guest composites on the CPU, slower but stable.
 - The grant was not the gate for `backboardd`: `grantedProcesses` always names it. The other Metal clients are granted by default too (table below). Naming them was not enough: with both class chains adopted the sandbox decides the open, and the iPhone's profiles refused `iconservicesagent` every open (`0xe00002e2`, the home screen without icons). `0033-gpu-grant-decides.patch`: the grant decides for the processes it names; the rest are the sandbox's, as before.
 
 Log lines (always on):
