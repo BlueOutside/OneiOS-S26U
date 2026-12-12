@@ -1,0 +1,129 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9662,5 +9662,119 @@
+ static volatile int oneios_audio_tunings_stage = 0;
+ static volatile int oneios_audio_tunings_status = -1;
++/*
++ * OneiOS hosted (0135): the speaker's VAD chain, as 0086 does the Actuator's. VirtualAudio makes each output port's
++ * virtual stream with a DSP chain and loads the chain's settings from /Library/Audio/Tunings/<hardware model>/VAD/
++ * <chain> (.dspg, .austrip, .propstrip), then Generic/VAD/<chain> (0086's finding, docs/hardware.md section 6):
++ *   audiomxd StreamUtilities.cpp:402   Created virtual stream for [vzzz] (cbkg/imdf) port pact with DSP chain 'd42_speaker_general', ...
++ *   audiomxd RoutingSettings_Aspen.cpp:700   Cannot find strips file oneios,xnuhost/VAD/d42_speaker_general
++ * The chain is also what the port's software volume command comes from: audiomxd's aggregate fetches one for every
++ * port of the route and, with none, logs
++ *   audiomxd AggregateDevice_CommonBase.cpp:302   failed to fetch software volume command on AggregateDevice [ id: 76;
++ *       uid: "VAD [vzzz] AggDev 2" ] with port [ type: pact; uid: Actuator; conn: 1 ]
++ * and no software volume of that port is ever applied. The ringer's volume is a software volume of exactly that kind:
++ * the category volume of the ringtone's own stream (MediaExperience's system-sound path into audiomxd's cmsm* calls),
++ * not the Speaker's hardware volume, which is what the Audio/Video route drives through the 'vlme' control
++ * (staged/audio.rs, "fix-audio-volume"). With no chain on the speaker's port the ringer slider moves a volume with
++ * nowhere to act: the ringtone plays at the device's gain whatever the slider says. 0086 links the Actuator's chain
++ * only (<model>/VAD/d42_actuator_general -> AID8022/VAD/actuator_general); this links the speaker's the same way, one
++ * link per extension that exists in AID8022/VAD (the V54's acoustic-id folder, 0086's source), nothing of Apple's
++ * copied, the links resolving through 0078's union over /Library/Audio/Tunings:
++ *   oneios-audio-tunings-speaker=speaker_general: <model>/VAD/d42_speaker_general.austrip ->
++ *       ../../AID8022/VAD/speaker_general.austrip (and .dspg, .propstrip, as many as are there)
++ * oneios-audio-tunings-speaker=STRIP is Apple's strip under AID8022/VAD and the chain's name is d42_<STRIP> (as
++ * 0086's d42_actuator_general over actuator_general); default 0: off, so a phone that does not pass it is untouched.
++ * oneios-audio-tunings-speaker-chain=NAME overrides the derived chain (audiomxd's own "with DSP chain '<NAME>'" line
++ * is the truth). When the named strip is not there, the line lists the names it looked for, so one boot names the
++ * right one instead of another guess.
++ * One line:
++ *   oneios-audio-tunings-speaker: /private/var/oneios/addons/AudioTunings/oneios,xnuhost/VAD/d42_speaker_general ->
++ *       AID8022/VAD/speaker_general (dspg 1, austrip 1, propstrip 0; 2 entries made: the speaker's DSP chain)
++ */
++static int
++oneios_audio_tunings_speaker(const char *folder, vfs_context_t ctx)
++{
++	static const char *const ext[] = { "dspg", "austrip", "propstrip" };   /* present[] follows it */
++	static const char *const guess[] = {
++		"speaker_general", "speaker", "speaker_playback_general", "speakerphone_general",
++		"receiver_general", "Default_speaker_general", "speaker_general_syscfg", "speaker_syscfg",
++	};
++	static const char from[] = "/Library/Audio/Tunings/AID8022/VAD";   /* the acoustic-id folder of 0086 */
++	char strip[40], chain[56], vad[192], at[256], spot[256], target[96];
++	int made = 0, present[3] = { 0, 0, 0 }, found = 0;
++	vnode_t vp = NULLVP;
++	int error;
++
++	if (!PE_parse_boot_argn("oneios-audio-tunings-speaker", strip, sizeof(strip) - 1)) {
++		return 0;                       /* not asked for this session: nothing made */
++	}
++	if (!strip[0] || (strip[0] == '0' && !strip[1])) {
++		printf("oneios-audio-tunings-speaker: off (oneios-audio-tunings-speaker=0): the speaker's VAD chain not linked\n");
++		return 0;
++	}
++	if (strip[0] == '.' || strchr(strip, '/') != NULL) {
++		printf("oneios-audio-tunings-speaker: \"%s\" is not a strip name of %s: nothing linked\n", strip, from);
++		return 0;
++	}
++	snprintf(chain, sizeof(chain), "d42_%s", strip);
++	(void)PE_parse_boot_argn("oneios-audio-tunings-speaker-chain", chain, sizeof(chain) - 1);
++	/* 0078 made the Data folder and 0086 turned it into a folder of links; 0078's lone link is not written through. */
++	if (vnode_lookup(folder, VNODE_LOOKUP_NOFOLLOW, &vp, ctx) != 0) {
++		printf("oneios-audio-tunings-speaker: %s is not there (0078 makes it): nothing linked\n", folder);
++		return 0;
++	}
++	const int is_link = vnode_islnk(vp);
++	vnode_put(vp);
++	if (is_link) {
++		printf("oneios-audio-tunings-speaker: %s is 0078's link (a kernel without 0086): nothing linked\n", folder);
++		return 0;
++	}
++	snprintf(vad, sizeof(vad), "%s/VAD", folder);
++	if (vnode_lookup(vad, VNODE_LOOKUP_NOFOLLOW, &vp, ctx) == 0) {
++		vnode_put(vp);
++	} else if ((error = oneios_kern_mkdir(vad, 0755, ctx)) != 0 && error != EEXIST) {
++		printf("oneios-audio-tunings-speaker: %s could not be made (%d): nothing linked\n", vad, error);
++		return 0;
++	}
++	for (unsigned i = 0; i < sizeof(ext) / sizeof(ext[0]); i++) {
++		snprintf(at, sizeof(at), "%s/%s.%s", from, strip, ext[i]);
++		if (vnode_lookup(at, 0, &vp, ctx) == 0) {
++			vnode_put(vp);
++			present[i] = 1;
++			found = 1;
++		}
++		if (!present[i]) {
++			continue;
++		}
++		snprintf(spot, sizeof(spot), "%s/%s.%s", vad, chain, ext[i]);
++		snprintf(target, sizeof(target), "../../AID8022/VAD/%s.%s", strip, ext[i]);
++		if (vnode_lookup(spot, VNODE_LOOKUP_NOFOLLOW, &vp, ctx) == 0) {
++			vnode_put(vp);              /* an earlier boot's entry (or the owner's own): left as it is */
++			continue;
++		}
++		if ((error = oneios_kern_symlink(target, spot, ctx)) != 0) {
++			printf("oneios-audio-tunings-speaker: %s -> %s: error %d\n", spot, target, error);
++		} else {
++			made++;
++		}
++	}
++	if (!found) {
++		printf("oneios-audio-tunings-speaker: no %s/%s.dspg: looked for", from, strip);
++		for (unsigned i = 0; i < sizeof(guess) / sizeof(guess[0]); i++) {
++			snprintf(at, sizeof(at), "%s/%s.dspg", from, guess[i]);
++			error = vnode_lookup(at, 0, &vp, ctx);
++			if (error == 0) {
++				vnode_put(vp);
++			}
++			printf(" %s=%d", guess[i], error == 0);
++		}
++		printf(" (audiomxd's \"Cannot find strips file\" line names the chain it asked for; oneios-audio-tunings-speaker="
++		    "STRIP names another strip of %s, oneios-audio-tunings-speaker-chain=NAME another chain)\n", from);
++		return 0;
++	}
++	printf("oneios-audio-tunings-speaker: %s/%s -> AID8022/VAD/%s (dspg %d, austrip %d, propstrip %d; %d entries made: the "
++	    "speaker's DSP chain)\n", vad, chain, strip, present[0], present[1], present[2], made);
++	return made;
++}
+ /*
+  * OneiOS hosted (0086): the Actuator's DSP chain. With 0078 the haptic server starts, plays its synth and runs I/O on
+  * the Actuator device, and every period it gets is silence ("0 with samples" in each ONEIOS HAPTIC counters line,
+@@ -9773,4 +9887,5 @@
+ 	made = oneios_audio_tunings_folder(board, link, ctx);   /* 0086: a folder of links (was 0078's one link) */
++	made += oneios_audio_tunings_speaker(link, ctx);        /* 0135: the speaker's VAD chain, from AID8022's strips */
+ 	if (made < 0) {
+ 		printf("oneios-audio-tunings: oneios,xnuhost's folder: error %d (0078's link, if there, kept)\n", -made);
+ 	}

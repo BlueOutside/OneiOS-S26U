@@ -755,3 +755,24 @@
 0131-cellular-messages-migration.patch
 # Exact RB_HALT in the final hosted VFS sweep may retain its verified read-only root until the host exits.
 0132-verified-root-poweroff.patch
+# 0133 (the Metal daemons' per-process band, for the Weather map card) is NOT in the series yet: the kernel built with it
+# panicked at boot on the S26 Ultra (2026-12-12, kernel.kc 89ead381), "Kernel data abort" with a user-window pc, 35 s in.
+# The patch file and README.md "0133" stay; the finding is real, the code is not trusted until it is bisected (a build of
+# the same source without it must reproduce the working kernel.kc).
+#0133-jetsam-metal-daemon-limits.patch
+# crashes: a clutch bucket's timeshare queue that holds an entry which is not a kernel address no longer aborts the tick
+# path: the walk stops there, the bucket keeps its runqueue (only its timesharing pass is missed), and the first torn
+# queue is printed. 2026-12-12: the S26 Ultra's boot ended in sched_clutch_timeshare_scan()+0x68 following entry
+# 0x6896200d1326c4cd, twice in a row, while the same kernel.kc booted clean on the next try: the queue is torn by a race
+# that is not found yet; this keeps a boot out of it meanwhile (oneios: clutch bucket timeshare queue torn: ...).
+0134-clutch-timeshare-torn-queue.patch
+# fix-audio-ringer (2026-12-12, the S26 Ultra's ringer volume): the speaker's VAD chain, as 0086 does the Actuator's.
+# VirtualAudio gives each output port's virtual stream a DSP chain and loads it from <model>/VAD/<chain> (.dspg,
+# .austrip, .propstrip; then Generic/VAD/<chain>), and it is the port's chain that gives audiomxd the software volume
+# command that the ringer's category volume is applied through: the Audio/Video route drives the Speaker's one 'vlme'
+# hardware control, the ringtone's own stream has only software, and with no chain audiomxd logs "failed to fetch
+# software volume command ... with port [ type: pact; uid: Speaker ]" and applies nothing (the ringtone plays at the
+# device's gain whatever the ringer slider says). Links <model>/VAD/d42_<strip>.<ext> -> ../../AID8022/VAD/<strip>.<ext>
+# for the extensions AID8022 has, nothing of Apple's copied; boot arguments oneios-audio-tunings-speaker=STRIP
+# (default 0: off, every phone unchanged) and oneios-audio-tunings-speaker-chain=NAME. README.md, "0135".
+0135-audio-tunings-speaker-chain.patch
