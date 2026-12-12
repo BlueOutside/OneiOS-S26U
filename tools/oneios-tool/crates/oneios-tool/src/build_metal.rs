@@ -744,6 +744,21 @@ fn rt_ensure_source(root: &Path, work: &Path, source: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `llvm-as` from Homebrew's LLVM on a Mac: `brew install llvm` is keg-only, so its bin is not on PATH, and Xcode
+/// ships no `llvm-as` at all. The Metal RT fixtures are assembled with it, which is where the metal-plugin job of
+/// 2026-12-12 stopped ("assemble Metal RT fixture: No such file or directory") after installing llvm and building
+/// Turnip. The same reason made `llvm-ar` look in brew's prefix already (MetalBuild::new). Elsewhere, with no brew,
+/// the plain name is what the host's LLVM installs.
+fn llvm_as() -> PathBuf {
+    if let Ok(prefix) = output_text(&mut Command::new("brew").args(["--prefix", "llvm"]), "brew llvm") {
+        let candidate = PathBuf::from(prefix.trim()).join("bin/llvm-as");
+        if oneios_ios::is_executable(&candidate) {
+            return candidate;
+        }
+    }
+    PathBuf::from("llvm-as")
+}
+
 fn rt_manifest(root: &Path, work: &Path, source: &Path, jobs: usize) -> Result<()> {
     job::step("Metal RT fixtures");
     let bridge = work.join("bridge");
@@ -762,7 +777,7 @@ fn rt_manifest(root: &Path, work: &Path, source: &Path, jobs: usize) -> Result<(
     let progress = job::Progress::new("Metal RT fixtures", "fixtures", fixtures.len() as u64);
     rayon::ThreadPoolBuilder::new().num_threads(jobs).build()?.install(|| {
         fixtures.par_iter().try_for_each(|(input, output)| -> Result<()> {
-            let mut command = Command::new("llvm-as");
+            let mut command = Command::new(llvm_as());
             command.arg("-o").arg(output).arg(input);
             checked(&mut command, "assemble Metal RT fixture")?;
             progress.add(1);
