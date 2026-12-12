@@ -109,11 +109,17 @@ projects' scripts the build runs as they are (UniXNU's `./unixnu` driver and its
   `scripts/linux/`) before the layout, the layout fetches it itself when run by hand on a checkout without it, and it
   checks every input (UniXNU's shims, the wrapper, the toolchain's tools and libraries) before it removes the old layout:
   a missing one stops it with the old layout kept (`UNIXNU_LAYOUT_SRC=DIR` takes the shims from another UniXNU checkout;
-  `kernel/tests/host.sh` runs it on a made-up toolchain to check that).
+  `kernel/tests/host.sh` runs it on a made-up toolchain to check that). On the PC of 2026-12-12 the clang it takes is
+  **23**, and only 23: 18 refuses `-fptrauth-intrinsics` outright, and 20 takes the flags and then fails
+  corecrypto-2023's `__ptrauth(…, ptrauth_string_discriminator(…))` (`ccrng.h` through `CC_SPTR`: "expected ')'",
+  "field ‘__ptrauth’ declared as a function"). The layout takes the LLVM Mach-O tools at that same version rather
+  than the newest installed (`llvm_tool` there: `llvm-objcopy 18` does handle a Mach-O `--remove-section` but
+  refuses `--globalize-symbol`, which the storage archive needs). `XNU_LINUX_CLANG` names another clang.
 - `linux/clang-wrapper` is the compiler xnu's makefiles get: the arm64e triple, the ptrauth and destructor flags
   Apple's clang has by default, ARMv8.5 for the assembler, ld64 for links, warnings off. The PAC ABI flags
   (`-fptrauth-intrinsics -fptrauth-calls -fptrauth-returns`, from the A56 fork, 2026-11-21) are explicit: clang 23
-  implies them for the arm64e triple (the cc1 line is the same with or without them), an older clang [I] may not;
+  implies them for the arm64e triple (the cc1 line is the same with or without them), clang 20 needs them, and clang 18
+  [I] refuses them outright;
   `kernel/tests/host.sh` checks that they reach cc1.
 - xnu's makefiles call `/usr/bin/xcrun`, `/usr/bin/plutil`, `/usr/bin/codesign` and `/bin/csh`. The build runs inside
   bubblewrap with a temporary overlay on `/usr/bin` that has them; nothing on disk changes.

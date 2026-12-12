@@ -37,8 +37,14 @@ mkdir -p "$DST/llvm/bin" "$DST/bin" "$CLT/bin" "$CLT/lib" "$CLT/libexec" "$CLT/i
 # A host clang without Apple's pointer authentication cannot compile this kernel: corecrypto's archives then stop with
 # "unknown argument: '-fptrauth-intrinsics'" minutes into the build, after the layout has already replaced the one that
 # worked. The flag is only accepted for an arm64e target, so that is how this asks (clang 18 on the PC of 2026-11-12
-# fails, clang 20 and 23 pass). XNU_LINUX_CLANG still wins; otherwise the first clang on PATH that passes, then
-# clang-23 down to clang-18, then a refusal here where the cause is visible.
+# fails, clang 20 and 23 pass). XNU_LINUX_CLANG still wins; otherwise the newest on PATH, then a refusal here where the
+# cause is visible.
+#
+# The probe is the floor, not the whole story, and only 23 clears it on the PC of 2026-12-12: clang 20 takes the flags
+# and then fails corecrypto-2023's `__ptrauth(ptrauth_key_process_independent_code, 1,
+# ptrauth_string_discriminator(...))` ("expected ')'", "field '__ptrauth' declared as a function" in ccrng.h through
+# CC_SPTR), so the kernel needs 23 in practice. It also means a kernel that panics with "PAC failure from kernel with DA
+# key" is not explained by a compiler swap on this machine: 23 is the only one that links one.
 ptrauth() {
   "$1" -target arm64e-apple-ios27.0 -fptrauth-intrinsics -fptrauth-calls -fptrauth-returns -fsyntax-only -x c \
     /dev/null >/dev/null 2>&1
@@ -62,13 +68,14 @@ else
     fi
   done
   [ -n "$HOST_CLANG" ] || {
-    echo "unixnu-layout: no clang on PATH takes -fptrauth-intrinsics for arm64e (clang-23 does on the PC of 2026-12-12);" >&2
+    echo "unixnu-layout: no clang on PATH takes -fptrauth-intrinsics for arm64e (clang 20 does on the PC of 2026-12-12);" >&2
     echo "unixnu-layout: install one or name one with XNU_LINUX_CLANG" >&2
     exit 1
   }
 fi
 ln -s "$HOST_CLANG" "$DST/llvm/bin/clang"
-# clang-23's C++ driver is clang++-23 next to it, not clang++ (which on this PC is the host's 18).
+# A versioned clang's C++ driver is clang++-NN next to it, not clang++ (which on this PC is the host's 18): clang-20
+# gets clang++-20.
 ln -s "${HOST_CLANG/clang/clang++}" "$DST/llvm/bin/clang++"
 for tool in "$SRC"/cctools/bin/*; do ln -s "$tool" "$CLT/bin/$(basename "$tool")"; done
 # ld is the one tool that cannot be that plain link: cctools' ld64 loads the libLTO of the LLVM it was configured against
@@ -77,23 +84,30 @@ for tool in "$SRC"/cctools/bin/*; do ln -s "$tool" "$CLT/bin/$(basename "$tool")
 # kernel/linux/ld-wrapper loads the libLTO of this layout's own clang for that one process instead.
 rm -f "$CLT/bin/ld"
 install -m755 "$ROOT/kernel/linux/ld-wrapper" "$CLT/bin/ld"
-# dsymutil and the other LLVM tools xnu's makefiles ask xcrun for
-for tool in dsymutil; do ln -s "$(command -v $tool || command -v llvm-$tool)" "$CLT/bin/$tool"; done
-# The Mach-O tools of this LLVM, versioned first: the storage archive's late-object step runs whichever
-# `llvm-objcopy` is on PATH, and the host's /usr/bin one is LLVM 18, which refuses Mach-O outright
-# ("llvm-objcopy: error: option is not supported for MachO"). build-hosted.sh puts this layout's llvm/bin first on
-# PATH, so the kernels built with 23 there (2026-12-12: the tree's re-layout put 18 back and the build stopped).
+# The LLVM tools of the host, at the version of the clang this layout links rather than the newest installed: they
+# rewrite the objects that clang makes, and a layout whose compiler is 20 has no reason to hand its Mach-O writes to
+# 23. They must be at least 20: the storage archive's late-object step globalizes a symbol, and `llvm-objcopy 18`
+# (the host's /usr/bin one) answers "option is not supported for MachO" for `--globalize-symbol` (it does handle
+# `--remove-section`, which is why the failure looked unrelated). build-hosted.sh puts this layout's llvm/bin first
+# on PATH for that step (2026-12-12: the tree's re-layout linked 18 back and the build stopped there).
+CLANG_MAJOR=$(readlink -f "$HOST_CLANG" | sed -n 's|.*/llvm-\([0-9][0-9]*\)/.*|\1|p')
 llvm_tool() {
-  for candidate in "$1-23" "$1-22" "$1-21" "$1-20" "$1-19" "$1-18" "$1"; do
+  for candidate in "$1-${CLANG_MAJOR}" "$1-23" "$1-22" "$1-21" "$1-20" "$1-19" "$1"; do
     path=$(command -v "$candidate" 2>/dev/null) || continue
     [ -n "$path" ] && { echo "$path"; return 0; }
   done
   return 1
 }
+# dsymutil and the other LLVM tools xnu's makefiles ask xcrun for
+for tool in dsymutil; do
+  path=$(llvm_tool "$tool") || path=$(command -v "$tool" || command -v "llvm-$tool")
+  ln -s "$path" "$CLT/bin/$tool"
+done
 for tool in llvm-objcopy llvm-nm llvm-strip llvm-readobj llvm-otool; do
   path=$(llvm_tool "$tool") || continue
   ln -sf "$path" "$DST/llvm/bin/$tool"
 done
+echo "unixnu-layout: clang $CLANG_MAJOR, LLVM tools $(readlink -f "$DST/llvm/bin/llvm-objcopy" 2>/dev/null || echo none)" >&2
 for shim in cc codesign gm4 install plutil; do install -m755 "$UNIXNU/scripts/linux/$shim" "$CLT/bin/$shim"; done
 install -m755 "$ROOT/kernel/linux/clang-wrapper" "$CLT/bin/clang"
 ln -s clang "$CLT/bin/clang++"
