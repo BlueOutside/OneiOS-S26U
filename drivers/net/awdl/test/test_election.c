@@ -426,7 +426,7 @@ static void test_channel_map(void)
     static const uint8_t mostly149[AWDL_SEQ_SLOTS] = {149, 149, 149, 149, 0, 0, 0, 0, 6, 149, 149, 149, 0, 0, 0, 0};
     static const uint8_t on6[AWDL_SEQ_SLOTS] = {6, 6, 149, 6, 6, 6, 6, 6, 6, 6, 44, 6, 6, 6, 6, 6};
     static const uint8_t on6_active[AWDL_SEQ_SLOTS] = {44, 44, 149, 44, 6, 6, 6, 6, 6, 149, 44, 149, 6, 6, 6, 6};
-    static const uint8_t on36[AWDL_SEQ_SLOTS] = {36, 0, 149, 0, 0, 0, 0, 0, 6, 0, 44, 0, 0, 0, 0, 0};
+    static const uint8_t on36[AWDL_SEQ_SLOTS] = {36, 36, 149, 36, 36, 36, 36, 36, 6, 36, 44, 36, 36, 36, 36, 36};
     static const uint8_t no_ap[AWDL_SEQ_SLOTS] = {6, 0, 149, 0, 0, 0, 0, 0, 6, 0, 44, 0, 0, 0, 0, 0};
     static const uint8_t on149[AWDL_SEQ_SLOTS] = {149, 149, 149, 149, 149, 149, 149, 149,
                                                   6,   149, 44,  149, 149, 149, 149, 149};

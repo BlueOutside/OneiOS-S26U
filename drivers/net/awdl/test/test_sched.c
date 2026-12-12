@@ -685,14 +685,15 @@ static void switch_test_traffic_schedule(void)
     const size_t length = awdl_core_build_af(peer, AWDL_SUBTYPE_MIF, 0, frame, sizeof frame);
     const struct awdl_rx_meta meta = {0, 5745, -55};
     awdl_core_rx(core, frame, length, &meta);
-    // Slot 0 is the access point's own channel (36 here), so it does not count as away; three social slots do.
+    // Slot 0 is the access point's own channel (36 here), so it does not count as away; three social slots do. The slots
+    // AWDL does not use carry that channel too, as a peer's own map does: no retune, and where the other end listens.
     SCHECK(awdl_slots_away(switch_installed, 5180) == 3);
-    SCHECK(!switch_installed[1].number && !switch_installed[3].number && !switch_installed[9].number &&
-           !switch_installed[11].number);
+    SCHECK(switch_installed[1].number == 36 && switch_installed[3].number == 36 && switch_installed[9].number == 36 &&
+           switch_installed[11].number == 36);
 
     switch_awdl_core_set_traffic(core, 1, 1000);
     SCHECK(awdl_slots_away(switch_installed, 5180) == 8);
-    static const uint8_t active[AWDL_SEQ_SLOTS] = {44, 44, 149, 44, 0, 0, 0, 0, 6, 149, 44, 149, 0, 0, 0, 0};
+    static const uint8_t active[AWDL_SEQ_SLOTS] = {44, 44, 149, 44, 36, 36, 36, 36, 6, 149, 44, 149, 36, 36, 36, 36};
     for (unsigned i = 0; i < AWDL_SEQ_SLOTS; ++i)
         SCHECK(switch_installed[i].number == active[i]);
 
@@ -700,13 +701,13 @@ static void switch_test_traffic_schedule(void)
     SCHECK(awdl_slots_away(switch_installed, 5180) == 8);
     SCHECK(awdl_social_map(switch_installed) == 3);
     for (unsigned i = 4; i < 8; ++i)
-        SCHECK(!switch_installed[i].number && !switch_installed[i + 8].number);
+        SCHECK(switch_installed[i].number == 36 && switch_installed[i + 8].number == 36);
 
     switch_awdl_core_set_channels(core, 7, 1800);
     switch_awdl_core_set_traffic(core, 0, 2000);
     SCHECK(awdl_slots_away(switch_installed, 5180) == 3);
-    SCHECK(!switch_installed[1].number && !switch_installed[3].number && !switch_installed[9].number &&
-           !switch_installed[11].number);
+    SCHECK(switch_installed[1].number == 36 && switch_installed[3].number == 36 && switch_installed[9].number == 36 &&
+           switch_installed[11].number == 36);
     awdl_core_stop(peer);
     awdl_core_stop(core);
     free(peer);

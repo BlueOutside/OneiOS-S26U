@@ -289,12 +289,21 @@ static void build(struct awdl_core *c)
                 c->cfg.seq[i] = legal_stand_in(c->switch_legal_channels, slots[i]);
     }
     if (c->switch_channels_limited) {
+        // The mask is a social-channel mask, and the access point's channel is not social: it needs no retune and is
+        // ours to use, so a slot that sits on it stays. An iPad Air on iOS 27, beside an access point on channel 48,
+        // keeps 48 in every slot its own AWDL does not use (2026-12-12: 48,48,44,-,-,-,-,48,6,48,44,48,-,-,-,48) -- those
+        // are the slots it listens in. Zeroing them made this end deaf and mute in half the superframe while the peer
+        // read as idle.
+        const uint8_t ap_channel = c->infra_mhz ? awdl_chan_of_freq(c->infra_mhz).number : 0;
+        // A social channel the mask leaves out is one the radio may not use; the access point's own channel is where the
+        // radio already is, so it needs no retune and no permission -- unless it is one of those masked-out social ones.
+        const int ap_channel_ours = ap_channel && (!social_bit(ap_channel) || (social_bit(ap_channel) & c->switch_legal_channels));
         for (unsigned i = 0; i < AWDL_SEQ_SLOTS; ++i) {
             const uint8_t channel = awdl_chan_primary(c->cfg.seq[i]);
             const uint16_t bit = social_bit(channel);
-            c->cfg.seq[i] = (bit & c->switch_legal_channels)
-                                ? (struct awdl_chan){channel, awdl_opclass_20mhz(channel)}
-                                : (struct awdl_chan){0, 0};
+            const int ours = (bit && (bit & c->switch_legal_channels)) || (ap_channel_ours && channel == ap_channel);
+            c->cfg.seq[i] = ours ? (struct awdl_chan){channel, awdl_opclass_20mhz(channel)}
+                                 : (struct awdl_chan){0, 0};
         }
         // macOS drops a peer's whole frame when slot 0 of its sequence is empty; other empty slots are accepted. An iPad
         // Air on iOS 27 (2026-12-12, beside an access point on channel 48) advertises 48 there, and slot 0 is where AWDL
