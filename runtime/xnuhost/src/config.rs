@@ -685,6 +685,7 @@ const GIVEN_KEYS: &[&str] = &[
     "wifi-cell-if-no-wifi",
     "cell-iradio",
     "native-cellular",
+    "s26-cellular",
     "map-defer",
     "wifi-ring-wait",
     "wifi-send-wait",
@@ -982,6 +983,11 @@ pub struct Config {
     pub cell_iradio: Option<bool>,
     /// None selects native radio automatically on supported Takeover sessions; false keeps the legacy path.
     pub native_cellular: Option<bool>,
+    /// s26-cellular=0|1: the S26 Ultra's own opt-in for the native modem bridge. None is *off* on that board — unlike
+    /// every other one it never turns itself on — and `1` is the only way to a `/baseband` node there; `native-cellular=0`
+    /// still wins. Read in session/board.rs before the rest of the eligibility, and ignored on every other board. Not a
+    /// host-row key: a per-session decision (`--set`, `phone conf set`, or the image set's xnuhost.conf).
+    pub s26_cellular: Option<bool>,
     /// task.rs: task_map orders ride on the next release of one of the task's threads (on)
     pub map_defer: bool,
     /// The switches of docs/switches.md (each one key, read once at the start; the defaults are main's behaviour):
@@ -1446,6 +1452,7 @@ impl Config {
             wifi_cell_if_no_wifi: None,
             cell_iradio: None,
             native_cellular: None,
+            s26_cellular: None,
             map_defer: true,
             wifi_ring_wait: true,
             wifi_send_wait: true,
@@ -1729,6 +1736,7 @@ impl Config {
             "wifi-cell-if-no-wifi" => self.wifi_cell_if_no_wifi = Some(flag(value)?),
             "cell-iradio" => self.cell_iradio = Some(flag(value)?),
             "native-cellular" => self.native_cellular = Some(flag(value)?),
+            "s26-cellular" => self.s26_cellular = Some(flag(value)?),
             "map-defer" => self.map_defer = flag(value)?,
             "wifi-ring-wait" => self.wifi_ring_wait = flag(value)?,
             "wifi-send-wait" => self.wifi_send_wait = flag(value)?,
@@ -2274,6 +2282,7 @@ impl Config {
         }
         take!(self, image, "cell-iradio", cell_iradio);
         take!(self, image, "native-cellular", native_cellular);
+        take!(self, image, "s26-cellular", s26_cellular);
         if !self.given("cell-iradio") && !image.given("cell-iradio") && device.given("cell-iradio") {
             self.cell_iradio = device.cell_iradio;
         }
@@ -3009,7 +3018,8 @@ impl Config {
             | "task-trim-idle"
             | "cpu-pin"
             | "wifi-cell-if-no-wifi"
-            | "cell-iradio" => self.given(key) || image.given(key),
+            | "cell-iradio"
+            | "s26-cellular" => self.given(key) || image.given(key),
             "boot-args-add" => false,
             _ => {
                 let mut one = HwSettings::default();
@@ -3151,6 +3161,7 @@ fn device_key(key: &str) -> bool {
             | "cpu-pin"
             | "wifi-cell-if-no-wifi"
             | "cell-iradio"
+            | "s26-cellular"
     ) || key.starts_with("hw-backend")
 }
 

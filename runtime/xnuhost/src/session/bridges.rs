@@ -1056,6 +1056,20 @@ impl Bridges {
                     Ok(cellular) => {
                         self.cellular = Some(cellular);
                         machine.native_cellular = true;
+                        // The ADT's /baseband: the S26 Ultra is the board this is being brought up on, so it gets
+                        // Apple's own node property for property (loader machine.rs `baseband_apple_node`); the S24
+                        // and S25 Ultra keep the four-property node they have booted with until a boot shows this one
+                        // is right. launchd's `_LimitLoadToDeviceTree baseband` is what either node is for.
+                        machine.baseband_apple_node =
+                            config.host.as_ref().is_some_and(|host| host.0.name == "galaxy-s26-ultra");
+                        logi!(
+                            "cellular: ADT /baseband: {}",
+                            if machine.baseband_apple_node {
+                                "Apple's V54AP node (class 3, imeisv 14, 15 properties)"
+                            } else {
+                                "the four-property node (class 3, imeisv 13)"
+                            }
+                        );
                         config.boot_args = args;
                         config.wifi_cell_if_no_wifi = Some(false);
                         logi!("cellular: native modem bridge enabled");

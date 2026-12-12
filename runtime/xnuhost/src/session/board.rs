@@ -467,8 +467,17 @@ impl Session {
                 .collect::<Vec<_>>()
                 .join(" ");
         }
-        if config.native_cellular != Some(false) {
+        let s26_ultra = config.host.as_ref().is_some_and(|host| host.0.name == "galaxy-s26-ultra");
+        // The S26 Ultra is the board the native bridge is being brought up on (its guest-side ABI is unverified), so its
+        // modem is opt-in per session and never automatic: `s26-cellular=1` is the only way in there, and `native-cellular`
+        // alone does not turn it on — the line below then says so and the session keeps the phone's network path. Every
+        // other board decides by `native-cellular` as before, and `s26-cellular` is inert on it.
+        let native_request = if s26_ultra && config.s26_cellular != Some(true) { None } else { config.native_cellular };
+        if native_request != Some(false) {
             let eligibility = super::bridges::native_cellular_host_status(config).and_then(|()| {
+                if s26_ultra && config.s26_cellular != Some(true) {
+                    return Err("the S26 Ultra's modem is per session: s26-cellular=1 (oneios-tool phone conf set s26-cellular=1)");
+                }
                 let supported_build = self.image_set.as_ref().is_some_and(|s| native_cellular_guest_build(&s.build));
                 let marker = b"oneios-baseband-abi-v1";
                 let conflicting_kext =
@@ -478,7 +487,7 @@ impl Session {
                 }
                 Ok(())
             });
-            self.bridges.native_cellular_candidate = match native_cellular_choice(config.native_cellular, eligibility) {
+            self.bridges.native_cellular_candidate = match native_cellular_choice(native_request, eligibility) {
                 Ok(enabled) => enabled,
                 Err(why) => {
                     loge!("cellular: {why}");
@@ -486,10 +495,9 @@ impl Session {
                 }
             };
             if !self.bridges.native_cellular_candidate
-                && config
-                    .host
-                    .as_ref()
-                    .is_some_and(|host| matches!(host.0.name, "galaxy-s24-ultra" | "galaxy-s25-ultra" | "galaxy-s26"))
+                && config.host.as_ref().is_some_and(|host| {
+                    matches!(host.0.name, "galaxy-s24-ultra" | "galaxy-s25-ultra" | "galaxy-s26" | "galaxy-s26-ultra")
+                })
             {
                 if let Err(why) = eligibility {
                     logi!("cellular: keeping existing network path ({why})");

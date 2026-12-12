@@ -108,7 +108,24 @@ impl Pipe {
                 oneios_qmux_new(interface, simulated, raw, calls, ctx.pointer())
             }
         };
-        Some(Self { raw: NonNull::new(ptr)?, _context: ctx, packets })
+        let Some(raw) = NonNull::new(ptr) else {
+            // The transport is opened here, the first time the guest opens the interface (baseband/vendor/qmi: the QRTR
+            // socket, then the name service). Without this line a refused QRTR socket or a silent name service reaches
+            // the guest as "link down" and nothing else.
+            let e = std::io::Error::last_os_error();
+            xh_core::loge!(
+                "cellular: {}: no transport to the modem ({e}): the guest sees the link down",
+                if packets {
+                    "data"
+                } else if interface == OB_BB_IF_QMUX1 {
+                    "qmux1"
+                } else {
+                    "qmux2"
+                }
+            );
+            return None;
+        };
+        Some(Self { raw, _context: ctx, packets })
     }
     fn push(&self, unit: u32, bytes: &[u8]) {
         // SAFETY: the live Pipe owns this pointer and calls its matching API on its worker.
@@ -145,6 +162,22 @@ pub struct Backend {
 }
 impl Backend {
     pub fn start(simulated: bool, send: super::Callback) -> std::io::Result<Self> {
+        if !simulated {
+            // baseband/celldata.c: the guest's pdp_ip<u> is the phone's rmnet_data<7 + u>, u = 0..6 (QMUX_DATA_MUX_BASE).
+            // Which of them exist on this phone belongs in the log before the guest's first packet, not after it is lost.
+            let have: Vec<u8> = (7u8..=13)
+                .filter(|n| std::path::Path::new(&format!("/sys/class/net/rmnet_data{n}")).exists())
+                .collect();
+            if have.len() == 7 {
+                xh_core::logi!("cellular: data: rmnet_data7..13 all present: seven pdp_ip units can carry");
+            } else {
+                let missing: Vec<u8> = (7u8..=13).filter(|n| !have.contains(n)).collect();
+                xh_core::logi!(
+                    "cellular: data: {} of rmnet_data7..13 present, missing {missing:?}: a pdp_ip unit without its netdev drops its packets",
+                    have.len()
+                );
+            }
+        }
         let (queue, recv) = mpsc::sync_channel::<Event>(128);
         let shared = Arc::new(Shared {
             generation: AtomicU64::new(0),

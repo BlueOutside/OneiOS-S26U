@@ -190,6 +190,7 @@ public:
     unsigned fHead, fCount, fDeepest;            // fDeepest: the most frames that waited at once (logged as it grows)
     struct Pending { IOMemoryDescriptor *md; uint64_t size; AsyncRef ref; } fPending[kMaxPending];
     unsigned fNPending;
+    bool fFirstFrame;                            // the first QMUX frame from the guest is logged once, with its service
 
     bool setup(uint32_t iface, const char *name);
     void free(void) APPLE_KEXT_OVERRIDE;
@@ -469,6 +470,7 @@ AppleBasebandPCIInterface::setup(uint32_t iface, const char *name)
     }
     fIface = iface;
     fHead = fCount = fDeepest = 0;
+    fFirstFrame = false;
     strlcpy(fName, name, sizeof(fName));
     fLock = IOLockAlloc();
     if (fLock == nullptr) {
@@ -755,6 +757,14 @@ AppleBasebandPCIUserClient::doExternal(uint32_t selector, IOExternalMethodArgume
                 return kIOReturnMessageTooLarge;
             }
             memcpy(message + sizeof(header), args->structureInput, size);
+        }
+        const uint8_t *qmux = message + sizeof(header);
+        if (!interface->fFirstFrame && size >= 10 && qmux[0] == 0x01) {
+            // The step the guest is on, named once per interface: service 11 (UIM) asks for the card status first, 3 (NAS)
+            // for the serving system, 1 (WDS) for the data call; 0 is CTL (the proxy answers it itself).
+            interface->fFirstFrame = true;
+            BB_LOG("%s: first QMUX frame from %s: %u bytes, service %u, message 0x%04x\n", interface->fName, fProc,
+                   (unsigned)size, (unsigned)qmux[4], (unsigned)(qmux[8] | qmux[9] << 8));
         }
         int rc = oneios_bridge_send(OB_CH_BASEBAND, OB_BB_DATA, message, sizeof(header) + size);
         __atomic_add_fetch(&oneios_baseband_counts[1], size, __ATOMIC_RELAXED);
@@ -1232,7 +1242,12 @@ extern "C" void
 oneios_baseband_start(void)
 {
     uint32_t enabled = 0;
-    if (!PE_parse_boot_argn("oneios-native-cellular", &enabled, sizeof(enabled)) || enabled != 1) return;
+    if (!PE_parse_boot_argn("oneios-native-cellular", &enabled, sizeof(enabled)) || enabled != 1) {
+        // One line, every boot: without it a session with no modem says nothing at all, and "the baseband never came up"
+        // and "the baseband was never asked for" read the same in the log.
+        BB_LOG("off: oneios-native-cellular is not 1: no baseband services and no /baseband handling this boot\n");
+        return;
+    }
     static bool tried;
     if (tried) {
         return;
