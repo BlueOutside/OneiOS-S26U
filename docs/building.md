@@ -313,6 +313,16 @@ scripts/bg.sh kernel-hosted env HOSTED_OUT=me kernel/build-hosted.sh
   `llvm-objdump -d --disassemble-symbols=_oneios_drivers_start xnu.macho | grep oneios_hid_input_start`.
 - `HOSTED_OUT=<name>` gives you your own tree and output; without it the build uses the default tree
   (`out/kernel-hosted`, `out/kernel/current-hosted/`), which belongs to the lead.
+- **The tree lives on a native filesystem** (2026-12-12): `out/kernel-hosted-<name>` is metadata-bound (1.6 GiB in
+  tens of thousands of small files that `make` stats on every run), so on Linux, when the repository itself is not on
+  one, the tree moves to `$HOME/.cache/oneios-build/kernel-hosted-<name>` and `out/kernel-hosted-<name>` becomes a
+  symlink to it (`ONEIOS_BUILD_DIR=` for another place, `ONEIOS_BUILD_ON_DRVFS=1` for the old in-repository layout;
+  the first run copies an existing tree over, once). Measured on WSL with the checkout on `/mnt/c` (v9fs): creating
+  1500 small files takes 6.5 s there against 43 ms on the VM's disk. Two more levers ride with it:
+  `0005-parallel-top-level-make.patch` gives the top-level `make` the job count its recursive makes already had
+  through `MAKEJOBS` (until then it dispatched one directory at a time and warned `jobserver unavailable: using -j1`),
+  and `XNU_FILESET_REFERENCE=1` builds a second, RELEASE kernel for the prelink's symbol names — only worth it when
+  the prelink needs them.
 - The build compiles UniXNU's sources from `external/` (`scripts/setup/get-references.sh`): among them
   `NativeHidInput` at 24f1f3f for the touch screen and buttons; a checkout from before 2026-11-11 is older and the
   build says so (remove `external/NativeHidInput` and fetch again).
