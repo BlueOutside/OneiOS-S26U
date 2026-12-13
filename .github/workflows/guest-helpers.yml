@@ -12,6 +12,13 @@
 # iPhoneOS SDK; a macOS runner has both from Xcode, so this is the shortest path to a signed helper.
 name: guest-helpers
 on:
+  # A push is the only trigger that works before this file is on the default branch: GitHub exposes
+  # workflow_dispatch only for workflows present there.
+  push:
+    paths:
+      - 'userland/helpers/**'
+      - 'scripts/ios/**'
+      - '.github/workflows/guest-helpers.yml'
   workflow_dispatch:
   workflow_call:
 permissions:
