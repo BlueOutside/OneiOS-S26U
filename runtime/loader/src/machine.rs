@@ -886,6 +886,7 @@ impl Machine {
         };
         self.product(root.add("product"), id_product, cameras);
         self.baseband(&mut root);
+        self.aop(&mut root);
         self.arm_io(root.add("arm-io"), cameras)?;
         Ok(root)
     }
@@ -914,6 +915,19 @@ impl Machine {
         } else if self.native_cellular && self.s26_baseband_node {
             bb.put("device-imei", [0u8; 32]); // No real handset identifier requested from Android.
         }
+    }
+
+    /// The AOP node's `has-baseband`: the capability flag CommCenter consults before it picks a radio module
+    /// (2026-12-13: without it CommCenter instantiates NoBBRadioModule, never opens a QMUX pipe, and the UI sits at
+    /// "Searching"). A real iPhone18,2 tree carries it in a `v54aop` node; this board has no AOP firmware to run, so
+    /// only the capability is written — no region, wake or timebase properties that would claim an AOP exists.
+    fn aop(&self, root: &mut Node) {
+        if !(self.native_cellular && self.s26_baseband_node) {
+            return;
+        }
+        let aop = root.add("aop");
+        aop.put_str("firmware-name", "v54aop");
+        aop.put("has-baseband", [0u8; 0]);
     }
 
     fn chosen(&self, chosen: &mut Node) -> Result<(), Error> {
