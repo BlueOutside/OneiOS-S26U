@@ -125,6 +125,16 @@ impl Pipe {
             );
             return None;
         };
+        xh_core::logi!(
+            "cellular: {}: transport open",
+            if packets {
+                "data"
+            } else if interface == OB_BB_IF_QMUX1 {
+                "qmux1"
+            } else {
+                "qmux2"
+            }
+        );
         Some(Self { raw, _context: ctx, packets })
     }
     fn push(&self, unit: u32, bytes: &[u8]) {
@@ -154,6 +164,48 @@ impl Drop for Pipe {
 enum Event {
     Packet(u64, u16, Vec<u8>),
     Wake,
+}
+
+/// The requests each kind of guest traffic arrived as, counted per session. The guest sees one symptom for three
+/// different faults — a QMI client waiting for an answer (CommCenter logs `Message stalled`): the bridge never got an
+/// open, the open failed, or a frame arrived with no pipe and was dropped. The first few lines of each kind tell them
+/// apart in a log, which is the only place the difference is visible.
+static REQUESTS: [AtomicU64; 5] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+/// QMI frames dropped for want of a pipe, one count per interface.
+static DROPPED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+/// How many lines of each kind are worth a boot's log.
+const LOG_FIRST: u64 = 5;
+
+fn note_request(kind: u16, len: usize, request: Option<&Request>) {
+    let slot = match request {
+        Some(Request::Open(_)) => 0,
+        Some(Request::Close(_)) => 1,
+        Some(Request::Qmux { .. }) => 2,
+        Some(Request::Packet { .. }) => 3,
+        Some(Request::LinkState) | None => 4,
+    };
+    let n = REQUESTS[slot].fetch_add(1, Ordering::Relaxed) + 1;
+    if n > LOG_FIRST {
+        return;
+    }
+    match request {
+        Some(Request::Open(interface)) => {
+            xh_core::logi!("cellular: guest asked for interface {interface} ({n} of {LOG_FIRST} shown)")
+        }
+        Some(Request::Close(interface)) => {
+            xh_core::logi!("cellular: guest closed interface {interface} ({n} of {LOG_FIRST} shown)")
+        }
+        Some(Request::Qmux { interface, bytes }) => {
+            xh_core::logi!("cellular: guest sent {} bytes for interface {interface} ({n} of {LOG_FIRST} shown)", bytes.len())
+        }
+        Some(Request::Packet { unit, ip }) => {
+            xh_core::logi!("cellular: guest sent {} bytes for unit {unit} ({n} of {LOG_FIRST} shown)", ip.len())
+        }
+        Some(Request::LinkState) => xh_core::logi!("cellular: guest asked the link state ({n} of {LOG_FIRST} shown)"),
+        None => xh_core::logi!(
+            "cellular: guest sent kind {kind} ({len} bytes) that the bridge does not parse ({n} of {LOG_FIRST} shown)"
+        ),
+    }
 }
 pub struct Backend {
     shared: Arc<Shared>,
@@ -234,7 +286,9 @@ impl Backend {
                         };
                         (state.send)(generation, OB_BB_STATE, &msg.to_bytes());
                     };
-                    match Request::parse(kind, &payload) {
+                    let request = Request::parse(kind, &payload);
+                    note_request(kind, payload.len(), request.as_ref());
+                    match request {
                         // The query comes from the driver's start_proxy, before any pipe exists, and it describes the
                         // modem, not our bookkeeping: rild has the phone's own modem up and running already, so it is
                         // up whatever the guest has opened. Answering `slots` made the first answer "down" on every
@@ -254,8 +308,19 @@ impl Backend {
                             state.calls.lock().unwrap_or_else(|e| e.into_inner())[index] = [None; 2];
                         }
                         Some(Request::Qmux { interface, bytes }) => {
-                            if let Some(slot) = &slots[(interface - OB_BB_IF_QMUX1) as usize] {
-                                slot.push(0, bytes);
+                            match &slots[(interface - OB_BB_IF_QMUX1) as usize] {
+                                Some(slot) => slot.push(0, bytes),
+                                // A frame with no pipe is dropped, and from the guest side that is indistinguishable
+                                // from a modem that took the request and never answered: say it, once per interface.
+                                None => {
+                                    let n = DROPPED[(interface - OB_BB_IF_QMUX1) as usize].fetch_add(1, Ordering::Relaxed) + 1;
+                                    if n <= LOG_FIRST {
+                                        xh_core::logi!(
+                                            "cellular: dropped {} bytes for interface {interface}: no pipe is open",
+                                            bytes.len()
+                                        );
+                                    }
+                                }
                             }
                         }
                         Some(Request::Packet { unit, ip: bytes }) if !simulated => {

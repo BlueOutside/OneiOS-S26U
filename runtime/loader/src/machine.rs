@@ -825,13 +825,14 @@ impl Machine {
         // invented "oneios,xnuhost" has no digit and cannot parse, so it stays as the last entry: a consumer that
         // scans `compatible` still finds it, one that reads only the first entry does not. An identity tree brings
         // its own board name, and the S24 Ultra's and S25 Ultra's trees are unchanged.
-        // OFF for now, see [`MACHINE_MODEL`]: a parseable hardware model is what 24B156's CommCenter needs and it
-        // does accept the radio module, but with it as the root `compatible` SpringBoard never presents a frame.
-        // if id.is_none() && self.native_cellular && self.s26_baseband_node {
-        //     compatible.extend_from_slice(MACHINE_MODEL.as_bytes());
-        //     compatible.push(0);
-        //     compatible.extend_from_slice(b"iPhone18,2\0AppleARM\0");
-        // }
+        // ON. A parseable hardware model is what 24B156's CommCenter needs, and it is not what stops the frame: a boot
+        // with this as the root `compatible` draws as long as CommCenter refuses the radio module, and stops drawing
+        // when it accepts it (s948b notes, 2026-12-13). The modem path, not this string, is the thing to fix.
+        if id.is_none() && self.native_cellular && self.s26_baseband_node {
+            compatible.extend_from_slice(MACHINE_MODEL.as_bytes());
+            compatible.push(0);
+            compatible.extend_from_slice(b"iPhone18,2\0AppleARM\0");
+        }
         compatible.extend_from_slice(b"oneios,xnuhost\0");
         root.put("compatible", compatible);
         // The serial number Settings shows (xnuhost: an iOS 16.5 image set's, or identity-serial=; a made-up value, never
@@ -1574,8 +1575,11 @@ mod memory_class_tests {
         m.native_cellular = true;
         m.s26_baseband_node = true;
         let t = m.tree().unwrap();
-        // The last entry stays ours; this tree has no Apple board name first (see [`MACHINE_MODEL`]).
-        assert_eq!(t.get("compatible").map(|p| p.value.clone()), Some(b"oneios,xnuhost\0".to_vec()));
+        // The board triple first, ours last (see [`MACHINE_MODEL`]).
+        assert_eq!(
+            t.get("compatible").map(|p| p.value.clone()),
+            Some(b"ONEIOSV54AP\0iPhone18,2\0AppleARM\0oneios,xnuhost\0".to_vec())
+        );
         let product = t.child("product").unwrap();
         assert_eq!(product.get("baseband-chipset").and_then(|p| p.str()), Some(BASEBAND_CHIPSET));
         assert_eq!(product.get("high-bandwidth-radio").and_then(|p| p.u32()), Some(1));
