@@ -23,15 +23,21 @@ written (`runtime/loader/src/machine.rs`):
 | Board | Node | Properties |
 |---|---|---|
 | S24 Ultra, S25 Ultra, S26 | `native_cellular` as before | `compatible baseband,n41`, `device_type baseband`, `class` 3, `imeisv` 13, `device-imei` (the IMEI, when one was given) |
-| S26 Ultra | `s26_baseband_node` (the session's `s26-cellular=1` on that board) | the same four with `imeisv` 14, plus `device-imei` (32 bytes, zeros when no IMEI was given), `smc-thermal-report-version` 2, `backpowering-pin-count` 0 and `default-options` 4 — only the scalar compatibility properties: this virtual board has no Apple GPIO, SMC or power-controller link to import, and no firmware `config` blob |
+| S26 Ultra | `s26_baseband_node` (the session's `s26-cellular=1` on that board) | the same four with `imeisv` 14, plus `device-imei` (32 bytes, zeros when no IMEI was given), `smc-thermal-report-version` 2, `backpowering-pin-count` 0, `default-options` 4, the firmware `config` (40 bytes: ten u32 timing budgets) and the `ppm-max`/`ppm-low`/`ppm-idle-budget` trio |
+
+The S26 Ultra also gets the two nodes and the two /product properties the iPhone18,2 carries for cellular, at the
+paths Apple has them (`/arm-io/aop/iop-aop-nub` for `firmware-name` and `has-baseband`; `/product` for
+`baseband-chipset` `mav25` and `high-bandwidth-radio` 1). `baseband-chipset` is the property the kernel tree's porting
+doc names as the cellular identity launchd and CommCenter's radio-module table go by
+(`external/UniXNU/docs/porting/baseband.md` §3.4, where the reference publishes `mav16`); it was the one piece of the
+real node missing from every earlier attempt, so an S26 Ultra boot is the first test of it.
 
 Left out of the S26 Ultra node on purpose: `baseband-heb`, `baseband-idc`, `interrupt-parent`, `interrupts` and
 `AAPL,phandle` (phandles of nodes this board does not have — a dangling reference is worse than an absent property),
 the `function-*` SMC descriptors (they name SMC functions Apple's own kext would call; that kext is not in the
-collection), `region-sku` (a placeholder the boot fills from `syscfg`), and the properties that describe hardware this
-virtual board does not have: `backpowering-alias-count`/`backpowering-alias0`, the `ppm-*-budget` trio,
-`supports-cpms-via-spmi` and `config` (40 bytes). Apple's V54AP tree carries those for the iPhone18,2; a hosted board
-with no such GPIO, SMC or power-controller link has nothing to describe with them, so the node keeps the scalar set.
+collection), `region-sku` (a placeholder the boot fills from `syscfg`), and `supports-cpms-via-spmi` plus
+`backpowering-alias-count`/`backpowering-alias0` (they describe an SPMI channel and a power-controller link this
+virtual board does not have).
 
 ## The steps, and the line each one leaves
 
