@@ -776,3 +776,16 @@
 # for the extensions AID8022 has, nothing of Apple's copied; boot arguments oneios-audio-tunings-speaker=STRIP
 # (default 0: off, every phone unchanged) and oneios-audio-tunings-speaker-chain=NAME. README.md, "0135".
 0135-audio-tunings-speaker-chain.patch
+# pmap-wired-underflow (2026-12-13, the S26 Ultra's boot panic): panic(cpu 1): pmap_enter(): over-unwire of ptdp ...
+# @pmap.c:6840, 48 s into a session that had run clean twice. ptd_info_t.wiredcnt is per-PT (it keeps the PTE page
+# from being reclaimed, it is not the wired-page count, which is task_ledgers.wired_mem), and OSAddAtomic16 returns
+# the OLD value, so that check fires only when the count was already 0 before pmap_enter's temporary +1/-1 pin: the
+# pin is where a count damaged earlier surfaces, not where it is damaged. Every other decrement of the count tests
+# pte_is_wired() first, or panics on underflow itself (pte_set_wired, pmap.c:693); this one, in pmap_enter_pte, did
+# neither, and the count is an unsigned short, so a decrement of 0 wraps to 0xFFFF and ppr_find_eligible_pt_page()
+# (which reclaims a page table only when the summed count is 0) then skips that page for good - the damage stays
+# invisible until the next enter through the same PTD, which is why two clean boots proved nothing. This prints the
+# pmap, VA, pte and both entries at the decrement that goes below zero instead of at the pin that notices. The
+# accounting itself is stock XNU; the hosted port's timing is what reaches it, so the next boot names the culprit.
+# Remove it once the asymmetric enter is understood and fixed; it is a probe, not a fix.
+0136-pmap-wired-underflow-on-enter.patch
