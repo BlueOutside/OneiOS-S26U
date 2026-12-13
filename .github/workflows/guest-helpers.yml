@@ -54,7 +54,7 @@ jobs:
           LDFRAMEWORKS="-framework CoreFoundation -framework IOKit -framework Foundation"
           for src in userland/helpers/oneios-init.c userland/helpers/oneios-mg.c \
                      userland/helpers/oneios-bootstat.c userland/helpers/oneios-seed.c \
-                     userland/helpers/oneios-mailboxd.c; do
+                     userland/helpers/oneios-mailboxd.c userland/helpers/oneios-cat.c; do
             name=$(basename "$src" .c)
             echo "== $name"
             scripts/ios/ios-clang -O2 -Wall "$src" $LDFRAMEWORKS -o "out/helpers/$name"
