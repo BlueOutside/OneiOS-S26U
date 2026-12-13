@@ -156,6 +156,32 @@ public:
 };
 OSDefineMetaClassAndStructors(AppleBasebandUserClient, IOUserClient);
 
+// ---- the PDP manager family ----------------------------------------------------------------------------------------------
+// IOKit's `IOProviderClass` matching walks the class hierarchy, and three different consumers look for three different
+// levels of it: libPCITransport's pci::event::PDPListener matches `AppleBasebandPCIPDPManagerBase`, libTelephony's
+// ApplePDPHelper the leaf `AppleBasebandPCIPDPManager`, and CommCenter's data plane the `AppleBasebandPCIMAVPDPManager`
+// below it (the arrangement UniXNU's QcomBaseband reference publishes; its `pdp` layer only registers the pdp_ip
+// interfaces, which `pdp_start()` already does here). Publishing the leaf answers all three.
+//
+// 24B156 asks for it and 24A446 did not: a boot's `oneios-iokit=CommCenter` trace shows
+// `match {IOProviderClass=AppleBasebandPCIPDPManager …} -> none` (and the same for MAVPDP, ICEPDP and
+// AirshipDaleBasebandDataPlane) before CommCenter settles on building no QMI transport at all — the guest then stalls on
+// `Message stalled for svc=0 msgid=0x22` while the host bridge never sees an interface open.
+class AppleBasebandPCIPDPManagerBase : public IOService {
+    OSDeclareDefaultStructors(AppleBasebandPCIPDPManagerBase);
+};
+OSDefineMetaClassAndStructors(AppleBasebandPCIPDPManagerBase, IOService);
+
+class AppleBasebandPCIPDPManager : public AppleBasebandPCIPDPManagerBase {
+    OSDeclareDefaultStructors(AppleBasebandPCIPDPManager);
+};
+OSDefineMetaClassAndStructors(AppleBasebandPCIPDPManager, AppleBasebandPCIPDPManagerBase);
+
+class AppleBasebandPCIMAVPDPManager : public AppleBasebandPCIPDPManager {
+    OSDeclareDefaultStructors(AppleBasebandPCIMAVPDPManager);
+};
+OSDefineMetaClassAndStructors(AppleBasebandPCIMAVPDPManager, AppleBasebandPCIPDPManager);
+
 // ---- AppleBasebandPCIControl ---------------------------------------------------------------------------------------------
 class AppleBasebandPCIControl : public IOService {
     OSDeclareDefaultStructors(AppleBasebandPCIControl);
@@ -1236,6 +1262,11 @@ void start_thread(void *, wait_result_t)
     if (!publish(OSTypeAlloc(AppleBaseband), resources, "AppleBaseband")) {
         oneios_baseband_stage = 0x84;
         return;
+    }
+    // The data plane's manager: CommCenter probes this class before it builds a QMI transport (see the PDP manager comment
+    // above). A failure here is not fatal — the baseband and its interfaces are already in the registry.
+    if (!publish(OSTypeAlloc(AppleBasebandPCIMAVPDPManager), resources, "AppleBasebandPCIMAVPDPManager")) {
+        BB_LOG("the PDP manager was not published: CommCenter may build no QMI transport\n");
     }
     oneios_baseband_stage = 2;
     oneios_bridge_send(OB_CH_BASEBAND, OB_BB_QUERY, nullptr, 0);
