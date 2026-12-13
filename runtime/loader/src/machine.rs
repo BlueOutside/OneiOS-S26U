@@ -808,6 +808,17 @@ impl Machine {
                 root.put_str("target-type", t);
             }
         }
+        // The S26 Ultra's cellular experiment (the opt-in s26_baseband_node) writes Apple's own board triple first:
+        // "V54AP", "iPhone18,2", "AppleARM", exactly as 24B156's DeviceTree.v54ap.im4p has it. libMobileGestalt
+        // reads the first entry as the hardware model, and 24B156's CommCenter parses that string as
+        // <letter><digits><suffix> (TelephonyUtilParseHardwareModel; on a string it cannot parse it logs
+        // "unrecognized machine/model" and instantiates NoBBRadioModule, docs/switches.md camera-model=). The
+        // invented "oneios,xnuhost" has no digit and cannot parse, so it stays as the last entry: a consumer that
+        // scans `compatible` still finds it, one that reads only the first entry does not. An identity tree brings
+        // its own board name, and the S24 Ultra's and S25 Ultra's trees are unchanged.
+        if id.is_none() && self.native_cellular && self.s26_baseband_node {
+            compatible.extend_from_slice(b"V54AP\0iPhone18,2\0AppleARM\0");
+        }
         compatible.extend_from_slice(b"oneios,xnuhost\0");
         root.put("compatible", compatible);
         // The serial number Settings shows (xnuhost: an iOS 16.5 image set's, or identity-serial=; a made-up value, never
@@ -1550,6 +1561,11 @@ mod memory_class_tests {
         m.native_cellular = true;
         m.s26_baseband_node = true;
         let t = m.tree().unwrap();
+        // Apple's board triple first (libMobileGestalt's hardware model), ours still findable at the end.
+        assert_eq!(
+            t.get("compatible").map(|p| p.value.clone()),
+            Some(b"V54AP\0iPhone18,2\0AppleARM\0oneios,xnuhost\0".to_vec())
+        );
         let product = t.child("product").unwrap();
         assert_eq!(product.get("baseband-chipset").and_then(|p| p.str()), Some(BASEBAND_CHIPSET));
         assert_eq!(product.get("high-bandwidth-radio").and_then(|p| p.u32()), Some(1));
