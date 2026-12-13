@@ -1412,7 +1412,7 @@ new file mode 100644
 index 0000000..713a562
 --- /dev/null
 +++ b/osfmk/arm64/hosted/hosted_machine.c
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,503 @@
 +/*
 + * OneiOS: the hosted machine layer (arm64/hosted/hosted.h explains the model). This file is what the
 + * exception vectors, the interrupt entry and the return to user mode are on hardware:
@@ -1567,7 +1567,7 @@ index 0000000..713a562
 +void
 +hosted_panic(const char *format, va_list *args, unsigned long caller)
 +{
-+	static char     message[1024];
++	static char     message[2048];
 +	static uint32_t panicking;
 +
 +	(void)hosted_irq_mask();
@@ -1589,6 +1589,8 @@ index 0000000..713a562
 +	}
 +	message[n++] = '\n';
 +	(void)HC(console_write, message, n);
++	hosted_raw_log("  vm_kernel_slide", vm_kernel_slide);
++	hosted_raw_log("  hosted_panic at", (uint64_t)ptrauth_strip((void *)&hosted_panic, ptrauth_key_function_pointer));
 +
 +	/* The callers, as link-time addresses (subtract nothing more to look them up in the Mach-O). */
 +	uint64_t *fp = (uint64_t *)__builtin_frame_address(0);
