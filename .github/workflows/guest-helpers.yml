@@ -44,7 +44,8 @@ jobs:
       - name: oneios-tool (the signer)
         run: |
           cargo build --release --manifest-path tools/oneios-tool/Cargo.toml
-          ./tools/oneios-tool/target/release/oneios-tool --version
+          # No --version on this tool; --help proves it runs and lists the verbs.
+          ./tools/oneios-tool/target/release/oneios-tool --help | head -20
 
       - name: Build the helpers
         run: |
