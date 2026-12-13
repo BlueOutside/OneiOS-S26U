@@ -1574,11 +1574,8 @@ mod memory_class_tests {
         m.native_cellular = true;
         m.s26_baseband_node = true;
         let t = m.tree().unwrap();
-        // Apple's board triple first (libMobileGestalt's hardware model), ours still findable at the end.
-        assert_eq!(
-            t.get("compatible").map(|p| p.value.clone()),
-            Some(b"oneios,xnuhost\0".to_vec())
-        );
+        // The last entry stays ours; this tree has no Apple board name first (see [`MACHINE_MODEL`]).
+        assert_eq!(t.get("compatible").map(|p| p.value.clone()), Some(b"oneios,xnuhost\0".to_vec()));
         let product = t.child("product").unwrap();
         assert_eq!(product.get("baseband-chipset").and_then(|p| p.str()), Some(BASEBAND_CHIPSET));
         assert_eq!(product.get("high-bandwidth-radio").and_then(|p| p.u32()), Some(1));
