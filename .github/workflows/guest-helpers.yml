@@ -63,6 +63,14 @@ jobs:
             -o out/helpers/oneios-oslog
           file out/helpers/*
 
+      - name: Signer tooling
+        run: |
+          # `oneios-tool ios sign` wants codesign_allocate at the Linux lane's path; on macOS Xcode has the
+          # identical tool, so link it where the signer looks instead of building cctools.
+          mkdir -p out/ios-toolchain/cctools/bin
+          ln -sf "$(xcrun -f codesign_allocate)" out/ios-toolchain/cctools/bin/codesign_allocate
+          ls -l out/ios-toolchain/cctools/bin/codesign_allocate
+
       - name: Sign
         run: |
           set -euo pipefail
