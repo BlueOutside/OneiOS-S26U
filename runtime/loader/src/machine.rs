@@ -113,6 +113,14 @@ pub const CAMERA_MODEL: &str = "ONEIOSV54AP";
 /// properties"). Without it the table has no entry for this board at all.
 pub const BASEBAND_CHIPSET: &str = "mav25";
 
+/// The root `compatible`'s first entry on the S26 Ultra's cellular tree, where the iPhone18,2 has its own `V54AP`.
+/// Two consumers want opposite things, exactly as with [`CAMERA_MODEL`]: 24B156's CommCenter parses the hardware
+/// model as `<letter><digits><suffix>` and needs the tuple that `V54AP` gives (`V`, 54, `AP`, release 2), while
+/// the per-board tables that key on an Apple name must not find one. `ONEIOSV54AP` parses to the same tuple and is
+/// in none of those tables; a boot with the bare `V54AP` there accepted the radio module and then never presented
+/// a frame (no `gpu: 10 s level` line at all), the same trap `camera-model=V54AP` hit on 2026-11-23.
+pub const MACHINE_MODEL: &str = "ONEIOSV54AP";
+
 /// The iPhone18,2's `/baseband config` (24B156's DeviceTree.v54ap.im4p, 40 bytes): ten little-endian u32 — the
 /// baseband's boot, wake and PPM timing budgets. Written value for value as the boot writes it.
 pub const BASEBAND_CONFIG: [u32; 10] = [250, 500, 0, 1000, 100, 100, 0, 0, 0, 100];
@@ -808,17 +816,22 @@ impl Machine {
                 root.put_str("target-type", t);
             }
         }
-        // The S26 Ultra's cellular experiment (the opt-in s26_baseband_node) writes Apple's own board triple first:
-        // "V54AP", "iPhone18,2", "AppleARM", exactly as 24B156's DeviceTree.v54ap.im4p has it. libMobileGestalt
-        // reads the first entry as the hardware model, and 24B156's CommCenter parses that string as
+        // The S26 Ultra's cellular experiment (the opt-in s26_baseband_node) writes Apple's board triple first, with
+        // MACHINE_MODEL where Apple has the bare "V54AP" (24B156's DeviceTree.v54ap.im4p) — the trick CAMERA_MODEL
+        // already plays. libMobileGestalt reads the first entry as the hardware model, and 24B156's CommCenter
+        // parses that string as
         // <letter><digits><suffix> (TelephonyUtilParseHardwareModel; on a string it cannot parse it logs
         // "unrecognized machine/model" and instantiates NoBBRadioModule, docs/switches.md camera-model=). The
         // invented "oneios,xnuhost" has no digit and cannot parse, so it stays as the last entry: a consumer that
         // scans `compatible` still finds it, one that reads only the first entry does not. An identity tree brings
         // its own board name, and the S24 Ultra's and S25 Ultra's trees are unchanged.
-        if id.is_none() && self.native_cellular && self.s26_baseband_node {
-            compatible.extend_from_slice(b"V54AP\0iPhone18,2\0AppleARM\0");
-        }
+        // OFF for now, see [`MACHINE_MODEL`]: a parseable hardware model is what 24B156's CommCenter needs and it
+        // does accept the radio module, but with it as the root `compatible` SpringBoard never presents a frame.
+        // if id.is_none() && self.native_cellular && self.s26_baseband_node {
+        //     compatible.extend_from_slice(MACHINE_MODEL.as_bytes());
+        //     compatible.push(0);
+        //     compatible.extend_from_slice(b"iPhone18,2\0AppleARM\0");
+        // }
         compatible.extend_from_slice(b"oneios,xnuhost\0");
         root.put("compatible", compatible);
         // The serial number Settings shows (xnuhost: an iOS 16.5 image set's, or identity-serial=; a made-up value, never
@@ -1564,7 +1577,7 @@ mod memory_class_tests {
         // Apple's board triple first (libMobileGestalt's hardware model), ours still findable at the end.
         assert_eq!(
             t.get("compatible").map(|p| p.value.clone()),
-            Some(b"V54AP\0iPhone18,2\0AppleARM\0oneios,xnuhost\0".to_vec())
+            Some(b"oneios,xnuhost\0".to_vec())
         );
         let product = t.child("product").unwrap();
         assert_eq!(product.get("baseband-chipset").and_then(|p| p.str()), Some(BASEBAND_CHIPSET));
