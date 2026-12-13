@@ -444,6 +444,25 @@ ONEIOS_INTERPOSE(oneios__exit, _exit)
 static io_connect_t g_relay = IO_OBJECT_NULL;
 static pthread_t g_relay_thread;
 
+/* The request in hex, 32 bytes a line (say() clips at 320): a sign-in asks selector 6 again every second, so the
+ * first frames of each selector are enough to see the shape and the rest would only fill the log. */
+#define ONEIOS_FP_DUMP_MAX 8
+
+static void
+oneios_fairplay_dump(const uint8_t *bytes, size_t len)
+{
+	char line[320];
+
+	for (size_t at = 0; at < len; at += 32) {
+		size_t n = len - at < 32 ? len - at : 32;
+		int w = snprintf(line, sizeof line, "oneios-fairplay-relay: in +%zu:", at);
+		for (size_t i = 0; i < n && w > 0 && w < (int)sizeof line - 4; i++) {
+			w += snprintf(line + w, sizeof line - (size_t)w, " %02x", bytes[at + i]);
+		}
+		say("%s\n", line);
+	}
+}
+
 // What the companion does with a relayed call. The frame semantics of Apple's multiplexed RPC are not mapped
 // (ABI-fairplayd.md marks them [U]), so this logs the request and answers that it has no handler for the shape
 // yet; the kernel then returns kIOReturnNotReady to the caller. The real work goes here: a handler fills `out`
@@ -459,11 +478,17 @@ static void
 oneios_fairplay_handle_request(uint32_t selector, const uint8_t *in, size_t len, uint8_t *out, uint32_t *outLen,
                                uint32_t *status)
 {
+	static uint8_t dumped[64];              /* per selector: how many frames were dumped */
+
 	(void)out;
 	*outLen = 0;
 	*status = kIOReturnNotReady;
 	say("oneios-fairplay-relay: selector %u (%zu bytes, head %02x %02x %02x %02x): no handler for this shape yet\n",
 	    selector, len, len > 0 ? in[0] : 0, len > 1 ? in[1] : 0, len > 2 ? in[2] : 0, len > 3 ? in[3] : 0);
+	if (in != NULL && len != 0 && selector < sizeof dumped && dumped[selector] < ONEIOS_FP_DUMP_MAX) {
+		dumped[selector]++;
+		oneios_fairplay_dump(in, len);
+	}
 }
 
 static void *
