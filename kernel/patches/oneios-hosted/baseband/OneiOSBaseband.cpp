@@ -1103,7 +1103,14 @@ void from_host(void *, uint16_t type, const uint8_t *payload, uint32_t length)
         if (n <= 16 || state.stage != before) {
             BB_LOG("host state: link %u, stage %u%s\n", state.link, state.stage, state.stage != before ? " (changed)" : "");
         }
-        if (gControl != nullptr && state.stage != before && before != 0) {
+        // Every transition reaches the clients, including the first one out of the state this table starts in (gStage is
+        // 0). The query at the start of the start_proxy answers with the stage the modem is at, so the 0 -> AMSS step is
+        // the ordinary case, not an edge: holding it back left CommCenter's baseband manager with a control node that
+        // said AMSS (bootstage) and a client list that was told nothing, and 0xe3ff8001 ("baseband alive") is the message
+        // libTelephonyBasebandDynamic waits for before it opens a pipe. A stage that does not change still says nothing.
+        if (gControl != nullptr && state.stage != before) {
+            BB_LOG("baseband state: stage %u (was %u), link %u: bootstage %u and event 0xe3ff8001 to the clients\n",
+                state.stage, before, state.link, state.stage ? kStageAMSS : 0);
             static_cast<AppleBasebandPCIControl *>(gControl)->setStage(state.stage ? kStageAMSS : 0);
             static_cast<AppleBasebandPCIControl *>(gControl)->event(0, state.stage, state.link);
         }

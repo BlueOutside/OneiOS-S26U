@@ -235,7 +235,12 @@ impl Backend {
                         (state.send)(generation, OB_BB_STATE, &msg.to_bytes());
                     };
                     match Request::parse(kind, &payload) {
-                        Some(Request::LinkState) => send_state(slots.iter().any(Option::is_some)),
+                        // The query comes from the driver's start_proxy, before any pipe exists, and it describes the
+                        // modem, not our bookkeeping: rild has the phone's own modem up and running already, so it is
+                        // up whatever the guest has opened. Answering `slots` made the first answer "down" on every
+                        // boot, and CommCenter's baseband manager will not open a pipe to a baseband it was told is
+                        // down, so the pipe that would have made it "up" was never opened.
+                        Some(Request::LinkState) => send_state(true),
                         Some(Request::Open(interface)) => {
                             let slot = &mut slots[(interface - OB_BB_IF_QMUX1) as usize];
                             if slot.is_none() {
@@ -332,7 +337,8 @@ mod tests {
         backend.push(OB_BB_QUERY, &[]);
         let (epoch, kind, reply) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!((epoch, kind), (generation + 1, OB_BB_STATE));
-        assert_eq!(ObBbState::parse(&reply).unwrap().link, OB_BB_LINK_DOWN);
+        // The reset closed the pipes, and the answer is still up: the state describes the modem, not the guest's pipes.
+        assert_eq!(ObBbState::parse(&reply).unwrap().link, OB_BB_LINK_UP);
         backend.close();
         assert!(!backend.current(epoch));
     }
