@@ -1,0 +1,22 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index b21ef41..91b0aaf 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -5026,10 +5026,13 @@ static void installAnswers(Class cls) {
+   switch(kind) {
+   case NMB_ANSWER_COUNT: case NMB_ANSWER_FLAG:
+    if(!nmb_device_answer(gDevice,name,0,&value)){NBLOG(@"native-metal: no device answer: %@",lastError());continue;}
+-   // Extended-range 10-bit (XR10) framebuffers are withheld: this display chain presents 8-bit BGRX scanout only. The render server picks its
+-   // wide-gamut 64-bit (and Apple-compressed) framebuffer when a device offers them, and the display driver could not show it (int-089: the
+-   // swap's surface was '&w4a', 8 bytes per pixel, and every swap was refused).
+-   if(!strcmp(name,"supportsExtendedXR10Formats") && (!strstr(getprogname(),"Poster") || !strcmp(getprogname(),"PosterBoard")))value=0;
++   // Extended-range 10-bit (XR10) framebuffers are withheld from the render servers alone: backboardd and PosterBoard pick a wide-gamut
++   // 64-bit (and Apple-compressed) framebuffer of their own when a device offers them, and this display chain presents 8-bit BGRX scanout only
++   // (int-089: the swap's surface was '&w4a', 8 bytes per pixel, and every swap was refused). Every other process gets them: an application's
++   // extended-range CAMetalLayer is refused by QuartzCore with 'CAMetalLayerInvalid, unsupported extended range format' and the application
++   // aborts (the Weather app's VFX background, 2026-12-11), and rt holds such a surface in RGBA16Float and converts to and from Apple's bytes
++   // (metal2vulkan-rt 0012), so what a client draws is kept. Add a name here if a client proves to own a framebuffer on this chain too.
++   if(!strcmp(name,"supportsExtendedXR10Formats") && (!strcmp(getprogname(),"backboardd") || !strcmp(getprogname(),"PosterBoard")))value=0;
+    gAnswers[sel]=value;
+    class_addMethod(cls,sel,kind==NMB_ANSWER_COUNT?(IMP)countAnswer:(IMP)flagAnswer,kind==NMB_ANSWER_COUNT?"Q16@0:8":"B16@0:8");
+    break;

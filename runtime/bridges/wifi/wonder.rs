@@ -362,6 +362,8 @@ pub const WONDER_CMD_GET_IF_MAC_ADDR: u32 = 5;
 pub const WONDER_CMD_SET_CHANNEL_SCHEDULE_REQ: u32 = 6;
 pub const WONDER_CMD_GET_MAC_TSF: u32 = 7;
 pub const WONDER_CMD_GET_CAP: u32 = 8;
+/// The one command that creates a peer for the PASSTHRU vdev (`wonder_vendor_cmd_set_station_info` in `wonder.ko`).
+pub const WONDER_CMD_SET_STATION_INFO: u32 = 10;
 pub const WONDER_CMD_SET_FEATURES: u32 = 11;
 
 /// Wonder 1.6 `SET_FEATURES` (vendor subcmd 11) feature IDs (`wonder_vendor_cmd_set_features` in Samsung's `wonder.ko` 1.6.4).
@@ -377,6 +379,10 @@ pub const WONDER_BW_80: u32 = 2;
 pub const WONDER_ROLE_NOP: u32 = 0;
 pub const WONDER_ROLE_STA: u32 = 1;
 
+/// `SET_STATION_INFO`'s action (attr 1). Wonder checks it is 1..=4 and passes `action - 1` to
+/// `wlan_hdd_wondertap_set_station_info`, which names the four NEW / UPDATE / QUERY / DEL.
+pub const WONDER_STATION_NEW: u32 = 1;
+
 /// SET_FEATURES (subcmd 11): ATTR_FEATURE_ID (1, u32), ATTR_FEATURE_ENABLE (2, u8).
 ///
 /// On Samsung One UI 8 (`qca_cld3_kiwi_v2.ko` + `wonder.ko` 1.6.4), `__wlan_hdd_start_wondertap_intf` refuses same-band
@@ -385,6 +391,23 @@ pub const WONDER_ROLE_STA: u32 = 1;
 pub fn set_feature(size: usize, feature_id: u32, enable: bool) -> Option<Vec<u8>> {
     let mut w = nl::Writer::new(size);
     w.u32(1, feature_id).attr(2, &[u8::from(enable)]);
+    w.finish().map(<[u8]>::to_vec)
+}
+
+/// SET_STATION_INFO (subcmd 10): STATION_ACTION (1, u32: [`WONDER_STATION_NEW`]), STATION_MAC (2, six bytes).
+///
+/// Creating a peer is what arms Wonder's data path, and it is the only way to get one: qcacld's
+/// `wlan_hdd_wondertap_set_station_info` (the handler behind this command) reaches `wlan_hdd_wondertap_peer_setup` →
+/// `sme_passthru_peer_setup` → `lim_passthrough_peer_setup`, which both gives the firmware a peer to transmit unicast
+/// data to and adds the MAC to the RX address hash (`lim_passthru_update_hash_node_info`) that decides which received
+/// data frames reach the host. Action frames need neither, which is why they flow with no peer while data never does.
+///
+/// Only the two mandatory attributes go out: Wonder's policy (`wonder_set_station_info_policy`) also takes an AID and
+/// three capability blobs, but a peer created without them is still a peer. Wonder refuses this until its vendor init
+/// has run, i.e. until `wonder0` is up (`"wondertap is inactive."`, `-EOPNOTSUPP`), and holds at most six peers.
+pub fn set_station_info_new(size: usize, mac: &[u8; 6]) -> Option<Vec<u8>> {
+    let mut w = nl::Writer::new(size);
+    w.u32(1, WONDER_STATION_NEW).attr(2, mac);
     w.finish().map(<[u8]>::to_vec)
 }
 

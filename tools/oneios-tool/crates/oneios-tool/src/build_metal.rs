@@ -213,6 +213,13 @@ impl<'a> MetalBuild<'a> {
         ] {
             sync_tree(&self.external.join(source), &self.staged.join(destination), true)?;
         }
+        // OneiOS's patches of the pinned AdrenoMetal (patches/adrenometal) apply to the staged copy the add-on compiles,
+        // never to external/; sync_tree above replaces that copy every run, so each patch applies once per stage.
+        for patch in patch_files(&self.here.join("patches/adrenometal"))? {
+            let what = format!("apply {}", patch.display());
+            checked(self.git(&self.staged.join("drivers/AdrenoMetal")).arg("apply").arg(&patch), &what)?;
+            say(&format!("applied {} to AdrenoMetal", patch.file_name().unwrap_or_default().to_string_lossy()));
+        }
         let meson = find_tool("meson").ok_or("metal: no meson in PATH")?;
         symlink(&meson, &self.staged.join(".cache/mesa-venv/bin/meson"))?;
         if self.ios.host == "Darwin" {
@@ -737,6 +744,21 @@ fn rt_ensure_source(root: &Path, work: &Path, source: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `llvm-as` from Homebrew's LLVM on a Mac: `brew install llvm` is keg-only, so its bin is not on PATH, and Xcode
+/// ships no `llvm-as` at all. The Metal RT fixtures are assembled with it, which is where the metal-plugin job of
+/// 2026-12-12 stopped ("assemble Metal RT fixture: No such file or directory") after installing llvm and building
+/// Turnip. The same reason made `llvm-ar` look in brew's prefix already (MetalBuild::new). Elsewhere, with no brew,
+/// the plain name is what the host's LLVM installs.
+fn llvm_as() -> PathBuf {
+    if let Ok(prefix) = output_text(&mut Command::new("brew").args(["--prefix", "llvm"]), "brew llvm") {
+        let candidate = PathBuf::from(prefix.trim()).join("bin/llvm-as");
+        if oneios_ios::is_executable(&candidate) {
+            return candidate;
+        }
+    }
+    PathBuf::from("llvm-as")
+}
+
 fn rt_manifest(root: &Path, work: &Path, source: &Path, jobs: usize) -> Result<()> {
     job::step("Metal RT fixtures");
     let bridge = work.join("bridge");
@@ -755,7 +777,7 @@ fn rt_manifest(root: &Path, work: &Path, source: &Path, jobs: usize) -> Result<(
     let progress = job::Progress::new("Metal RT fixtures", "fixtures", fixtures.len() as u64);
     rayon::ThreadPoolBuilder::new().num_threads(jobs).build()?.install(|| {
         fixtures.par_iter().try_for_each(|(input, output)| -> Result<()> {
-            let mut command = Command::new("llvm-as");
+            let mut command = Command::new(llvm_as());
             command.arg("-o").arg(output).arg(input);
             checked(&mut command, "assemble Metal RT fixture")?;
             progress.add(1);
@@ -846,9 +868,33 @@ fn rt_test(work: &Path, source: &Path, jobs: usize) -> Result<()> {
     )
 }
 
+/// The pinned toolchain in the rt source's `rust-toolchain.toml` needs `rust-src`, because the bridge is built with
+/// `-Z build-std=std,panic_unwind`. rustup installs a channel named by a toolchain file on first use with its default
+/// profile, which carries no rust-src, so the build then stops on a missing library/Cargo.lock; the metal-plugin job of
+/// 2026-12-12 stopped exactly there ("rustup component add rust-src --toolchain nightly-2026-11-03-aarch64-apple-darwin")
+/// after 6 minutes of staging. Best effort on purpose: a host whose rustc is not rustup's has nothing to add, and the
+/// build that follows reports what is really missing.
+fn ensure_rust_src(source: &Path) {
+    let Ok(text) = fs::read_to_string(source.join("rust-toolchain.toml")) else { return };
+    let channel = text.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("channel")?.trim_start().strip_prefix('=')?.trim();
+        Some(rest.trim_matches(|c| c == '"' || c == '\'').to_string())
+    });
+    let Some(channel) = channel else { return };
+    let status = Command::new("rustup")
+        .args(["component", "add", "rust-src", "--toolchain", &channel])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !matches!(status, Ok(status) if status.success()) {
+        say(&format!("metal-rt: could not add rust-src to {channel} (the bridge build needs it)"));
+    }
+}
+
 fn rt_ios_at(root: &Path, work: &Path, out: &Path, jobs: usize) -> Result<()> {
     let source = work.join("src");
     rt_ensure_source(root, work, &source)?;
+    ensure_rust_src(&source);
     rt_manifest(root, work, &source, jobs)?;
     job::step("Metal RT iOS bridge");
     let ios = IosEnv::load(root)?;

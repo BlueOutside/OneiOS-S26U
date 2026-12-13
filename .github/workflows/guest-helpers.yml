@@ -1,0 +1,98 @@
+# Build the guest helper binaries on a macOS runner: Xcode's iPhoneOS SDK, scripts/ios/ios-clang for the target and
+# the link, oneios-tool for the signature. No Apple image and no shared cache is needed (the helpers link against the
+# SDK's own stubs), which is why this runs on GitHub's machines instead of the owner's Windows box.
+#
+#   Actions -> guest-helpers -> Run workflow
+#
+# Artifacts: out/helpers/* (arm64e Mach-O, ad-hoc signed with 4 KiB pages) plus out/helpers.sha256 and, for each
+# binary, its CDHash in out/helpers.cdhashes. The CDHash is what the owner trust cache needs when the helper goes into
+# a boot addon (`oneios-tool ios addon --service-tree`, `oneios-tool phone addon --cdhashes`).
+#
+# Why a Mac: the Linux lane needs ld64 built locally (`scripts/setup/ios-toolchain.sh --ld`) and an xtool-extracted
+# iPhoneOS SDK; a macOS runner has both from Xcode, so this is the shortest path to a signed helper.
+name: guest-helpers
+on:
+  # A push is the only trigger that works before this file is on the default branch: GitHub exposes
+  # workflow_dispatch only for workflows present there.
+  push:
+    paths:
+      - 'userland/helpers/**'
+      - 'scripts/ios/**'
+      - '.github/workflows/guest-helpers.yml'
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build:
+    # xcode-27 is the image the Metal plug-in workflow uses: it carries the iOS 27 SDK and a clang that knows arm64e.
+    runs-on: macos-15
+    env:
+      # iOS 27 target: scripts/ios/env.sh reads these; the SDK comes from xcrun on a Mac.
+      IOS_MIN: '27.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          clang --version
+
+      - name: oneios-tool (the signer)
+        run: |
+          cargo build --release --manifest-path tools/oneios-tool/Cargo.toml
+          # No --version on this tool; --help proves it runs and lists the verbs.
+          ./tools/oneios-tool/target/release/oneios-tool --help | head -20
+
+      - name: Build the helpers
+        run: |
+          set -euo pipefail
+          mkdir -p out/helpers
+          LDFRAMEWORKS="-framework CoreFoundation -framework IOKit -framework Foundation"
+          for src in userland/helpers/oneios-init.c userland/helpers/oneios-mg.c \
+                     userland/helpers/oneios-bootstat.c userland/helpers/oneios-seed.c \
+                     userland/helpers/oneios-mailboxd.c userland/helpers/oneios-cat.c; do
+            name=$(basename "$src" .c)
+            echo "== $name"
+            scripts/ios/ios-clang -O2 -Wall "$src" $LDFRAMEWORKS -o "out/helpers/$name"
+          done
+          # The log relay is Objective-C, and it takes entitlements (it writes to the bridge device).
+          scripts/ios/ios-clang -O2 -Wall userland/helpers/oneios-oslog.m $LDFRAMEWORKS \
+            -o out/helpers/oneios-oslog
+          file out/helpers/*
+
+      - name: Signer tooling
+        run: |
+          # `oneios-tool ios sign` wants codesign_allocate at the Linux lane's path; on macOS Xcode has the
+          # identical tool, so link it where the signer looks instead of building cctools.
+          mkdir -p out/ios-toolchain/cctools/bin
+          ln -sf "$(xcrun -f codesign_allocate)" out/ios-toolchain/cctools/bin/codesign_allocate
+          ls -l out/ios-toolchain/cctools/bin/codesign_allocate
+
+      - name: Sign
+        run: |
+          set -euo pipefail
+          T=./tools/oneios-tool/target/release/oneios-tool
+          : > out/helpers.cdhashes
+          for f in out/helpers/*; do
+            [ -f "$f" ] || continue
+            if [ "$(basename "$f")" = oneios-oslog ]; then
+              $T ios sign "$f" --entitlements userland/helpers/oneios-oslog.entitlements | tee -a out/helpers.cdhashes
+            else
+              $T ios sign "$f" | tee -a out/helpers.cdhashes
+            fi
+          done
+          ( cd out/helpers && shasum -a 256 * > ../helpers.sha256 )
+          cat out/helpers.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-helpers-${{ github.sha }}
+          path: |
+            out/helpers/*
+            out/helpers.cdhashes
+            out/helpers.sha256
+          if-no-files-found: error

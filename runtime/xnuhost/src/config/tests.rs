@@ -1364,6 +1364,7 @@ fn host_clear(mut c: Config) -> Config {
     c.confirmed_s24_ultra_b = false;
     c.native_touch_wake_host = false;
     c.s24_motion_coalesce_host = false;
+    c.motion_coalesce_candidate_host = false;
     c.s25_plus_gpsd_loop_host = false;
     c.gpu_frame_offload = false;
     c.task_trim_pacing = false;
@@ -1445,9 +1446,9 @@ fn s24_motion_coalesce_is_scoped_and_can_be_disabled() {
     for model in ["SM-S928B", "SM-S928U"] {
         let props = host_props(&dir, model, model, "SM8650");
         let detected = rig.finish(Some(&props), None, None).unwrap();
-        assert!(detected.s24_motion_coalesce());
+        assert!(detected.coalesce_motion());
         assert_eq!(detected.s24_motion_stability(), model == "SM-S928B");
-        assert!(!rig.finish(Some(&props), None, Some("s24-motion-coalesce=0")).unwrap().s24_motion_coalesce());
+        assert!(!rig.finish(Some(&props), None, Some("s24-motion-coalesce=0")).unwrap().coalesce_motion());
     }
     assert!(!rig.finish(None, Some("galaxy-s24-ultra"), None).unwrap().s24_motion_stability());
     // Neither a related variant nor forcing the same host profile is sufficient.
@@ -1456,7 +1457,31 @@ fn s24_motion_coalesce_is_scoped_and_can_be_disabled() {
     assert!(!rig
         .finish(Some(&props), Some("galaxy-s24-ultra"), Some("s24-motion-coalesce=1"))
         .unwrap()
-        .s24_motion_coalesce());
+        .coalesce_motion());
+}
+
+#[test]
+fn motion_coalescing_candidates_are_opt_in_and_require_an_exact_model() {
+    let dir = testdir("motion-coalesce-candidates");
+    let image = image_set(&dir, "host-image");
+    let meminfo = dir.join("meminfo");
+    write(&meminfo, "MemTotal:       11746000 kB\nMemAvailable:    9000000 kB\n");
+    let rig = HostRig { image, meminfo: meminfo.to_str().unwrap().into(), root: dir.to_str().unwrap().into() };
+    for (profile, model, soc) in [("galaxy-s23", "SM-S911B", "SM8550"), ("galaxy-s26-ultra", "SM-S948B", "SM8850")] {
+        let props = host_props(&dir, model, model, soc);
+        assert!(!rig.finish(Some(&props), None, None).unwrap().coalesce_motion());
+        assert!(rig.finish(Some(&props), None, Some("motion-coalesce=1")).unwrap().coalesce_motion());
+        assert!(!rig.finish(Some(&props), None, Some("motion-coalesce=0")).unwrap().coalesce_motion());
+        assert!(!rig.finish(None, Some(profile), Some("motion-coalesce=1")).unwrap().coalesce_motion());
+    }
+    let other = host_props(&dir, "s26-base", "SM-S942W", "SM8850");
+    assert!(!rig.finish(Some(&other), Some("galaxy-s26-ultra"), Some("motion-coalesce=1")).unwrap().coalesce_motion());
+    let s24 = host_props(&dir, "s24u", "SM-S928B", "SM8650");
+    assert!(!rig
+        .finish_sets(Some(&s24), None, &["motion-coalesce=1", "s24-motion-coalesce=0"])
+        .unwrap()
+        .coalesce_motion());
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1805,10 +1830,16 @@ fn host_device() {
     c.gpu_level = GpuLevel::Deadline;
     c.gpu_anim_hold_ms = 0;
     c.cpu_ui_hold_ms = 0;
+    c.hz = off.hz;
+    c.cpu_pin = off.cpu_pin;
+    c.brightness_hold_off = off.brightness_hold_off;
+    c.memory_class = off.memory_class;
+    c.task_trim_idle = off.task_trim_idle;
     c.sensors_hz = 50;
     c.ram_session_reserve = off.ram_session_reserve;
     c.ram_fit = off.ram_fit;
     c.clocks_top_oneui = false;
+    c.cell_iradio = off.cell_iradio;
     c.thermal_cap_uclamp_max = None;
     c.thermal_cap_dwell_ms = 0;
     c.boot_args = off.boot_args.clone();
@@ -1821,19 +1852,24 @@ fn host_device() {
     assert_eq!(c.encoder, Encoder::Auto);
     assert_eq!(c.session_mode, SessionMode::Takeover);
     assert!(c.touch_exclusive);
-    assert_eq!((c.thermal_cap_uclamp_max, c.thermal_cap_dwell_ms, c.sensors_hz), (Some(448), 120_000, 20));
-    // hz=60 and One UI's CPU ceilings (YMGPwcca/OneiOS integration/sm8850-upstream, the SM-S948B sessions of 2026-12-07).
-    assert!(c.hz == 60 && c.clocks_top_oneui);
+    assert_eq!((c.thermal_cap_uclamp_max, c.thermal_cap_dwell_ms, c.sensors_hz), (Some(448), 60_000, 20));
+    // hz=120 and the hardware tops (the SM-S948B session of 2026-12-11 showed One UI's ceilings holding policy6 at
+    // "mean 2503 of 4742 MHz, at the top 0%" while the guest reached 23.4-44.8 frames/s).
+    assert!(c.hz == 120 && !c.clocks_top_oneui);
     assert_eq!(c.gpu_level, GpuLevel::Deadline);
     assert!(c.s26_gpu_refresh_budget && c.s26_gpu_blob_prep);
+    // The 1179x2556 @3x frame and the artwork subtype that matches it (an iPhone Pro's 393x852 points), instead of the
+    // panel's own 1440x3120 (480x1040 points, no Apple device, and the Pro Max subtype the 0 default picks off it).
+    assert_eq!((c.width, c.height, c.scale), (1179, 2556, 3));
+    assert_eq!(c.artwork_subtype, 2556);
     let fallback = rig
         .finish_sets(Some(&props), None, &["gpu-level=hold", "s26-gpu-refresh-budget=0", "s26-gpu-blob-prep=0"])
         .unwrap();
     assert_eq!(fallback.gpu_level, GpuLevel::Hold);
     assert!(!fallback.s26_gpu_refresh_budget && !fallback.s26_gpu_blob_prep);
     assert!(
-        c.host_line.contains("thermal-cap-uclamp-max=448, thermal-cap-dwell-ms=120000, hz=60, clocks-top=oneui")
-            && c.host_line.contains("ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"),
+        c.host_line.contains("thermal-cap-uclamp-max=448, thermal-cap-dwell-ms=60000, hz=120, clocks-top=hardware")
+            && c.host_line.contains("ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_AUDIO_HOST_VOLUME=60%, ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"),
         "{}",
         c.host_line
     );
@@ -1842,19 +1878,29 @@ fn host_device() {
     c.session_mode = SessionMode::Hosted;
     c.touch_exclusive = false;
     c.display_ack_send = false;
+    c.width = off.width;
+    c.height = off.height;
+    c.scale = off.scale;
+    c.artwork_subtype = off.artwork_subtype;
     c.gpu_level = GpuLevel::Deadline;
     c.s26_gpu_refresh_budget = false;
     c.s26_gpu_blob_prep = false;
     c.gpu_anim_hold_ms = 0;
     c.cpu_ui_hold_ms = 0;
+    c.cpu_pin = off.cpu_pin;
+    c.brightness_hold_off = off.brightness_hold_off;
+    c.memory_class = off.memory_class;
+    c.task_trim_idle = off.task_trim_idle;
     c.sensors_hz = 50;
     c.ram_session_reserve = off.ram_session_reserve;
     c.ram_fit = off.ram_fit;
     c.hz = off.hz;
     c.clocks_top_oneui = false;
+    c.cell_iradio = off.cell_iradio;
     c.thermal_cap_uclamp_max = None;
     c.thermal_cap_dwell_ms = 0;
     c.boot_args = off.boot_args.clone();
+    c.hw = HwSettings::default();
     assert_eq!(c, off);
     // The base S26 (Snapdragon m1q / SC-51G and Exynos m1s / s5e9965; burugou05-wq/OneiOS e85405f1 + community S26 defaults).
     let props = host_props(&dir, "s26", "SC-51G", "SM8850");
@@ -2349,7 +2395,7 @@ fn session_mode() {
     );
     assert_eq!(
         host_info_line(&rig, &s26, None),
-        "host-info: device=galaxy-s26-ultra takeover=yes clocks-top=oneui (matched by ro.product.model=SM-S948B)"
+        "host-info: device=galaxy-s26-ultra takeover=yes (matched by ro.product.model=SM-S948B)"
     );
     assert_eq!(
         host_info_line(&rig, &s25u, None),
@@ -2377,7 +2423,7 @@ fn session_mode() {
         .starts_with("host-info: device=none takeover=no (host-device=none: detection off; read: "));
     assert_eq!(
         host_info_line(&rig, &pixel, Some("galaxy-s26-ultra")),
-        "host-info: device=galaxy-s26-ultra takeover=yes clocks-top=oneui (host-device=galaxy-s26-ultra (forced))"
+        "host-info: device=galaxy-s26-ultra takeover=yes (host-device=galaxy-s26-ultra (forced))"
     );
     assert_eq!(host_info_line(&rig, &s24, Some("pixel-11")), "refused");
     let missing = dir.join("no-such.props");
@@ -3932,4 +3978,20 @@ fn s25_ultra_perf_defaults_are_scoped_and_reversible() {
         assert!(!cfg.gpu_frame_offload && !cfg.task_trim_pacing);
     }
     fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn s26_cellular_is_explicit_and_master_off_wins() {
+    let mut config = Config::new();
+    assert!(!config.s26_cellular);
+    args(&mut config, &["--set", "s26-cellular=1"]).unwrap();
+    assert!(config.s26_cellular);
+    assert!(config.set("s26-cellular", "maybe").is_err());
+    assert!(!Config::new().s26_cellular);
+    for native in [None, Some(true), Some(false)] {
+        assert_eq!(native_cellular_request(false, false, native), native);
+        assert_eq!(native_cellular_request(false, true, native), native);
+        assert_eq!(native_cellular_request(true, false, native), Some(false));
+        assert_eq!(native_cellular_request(true, true, native), Some(native != Some(false)));
+    }
 }

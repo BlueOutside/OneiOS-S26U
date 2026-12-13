@@ -1,0 +1,62 @@
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -83,6 +83,9 @@
+ #include <machine/atomic.h>
+ 
+ #include <machine/commpage.h>
++#if XNU_HOSTED
++#include <arm64/hosted/hosted.h>
++#endif
+ 
+ #include <kern/kern_types.h>
+ #include <kern/backtrace.h>
+@@ -7105,6 +7108,40 @@
+ 		return FALSE;
+ 	}
+ 
++#if XNU_HOSTED
++	/*
++	 * The queue is read here at every tick, and written under the pset lock by sched_clutch_thread_insert() and
++	 * sched_clutch_thread_remove(). On the S26 Ultra the walk followed an entry that was not a kernel address
++	 * (0x6896200d1326c4cd, a signed pointer, 2026-12-12) and the data abort it took in the tick path ended the
++	 * boot. An entry outside the kernel's address range is a torn queue: the walk stops there, the bucket keeps
++	 * its runqueue and only its timesharing pass is missed, and the first one says so in the log.
++	 */
++	static uint64_t torn_queues;
++	queue_entry_t head = (queue_entry_t)thread_queue;
++	queue_entry_t link = thread_queue->next;
++
++	while (link != head) {
++		if ((uintptr_t)link < HOSTED_KERNEL_VA_MIN || (uintptr_t)link >= HOSTED_KERNEL_VA_MAX) {
++			if (os_atomic_inc_orig(&torn_queues, relaxed) == 0) {
++				printf("oneios: clutch bucket timeshare queue torn: entry %p, head %p, count %u\n",
++				    (void *)link, (void *)head, thread_count);
++			}
++			return FALSE;
++		}
++		thread_t thread = qe_element(link, struct thread, th_clutch_timeshare_link);
++		/* Read the next entry before runq_scan_thread() lets the thread leave this queue. */
++		queue_entry_t next = link->next;
++
++		if (runq_scan_thread(thread, scan_context) == TRUE) {
++			return TRUE;
++		}
++		thread_count--;
++		link = next;
++	}
++
++	assert(thread_count == 0);
++	return FALSE;
++#else /* !XNU_HOSTED */
+ 	thread_t thread;
+ 	qe_foreach_element_safe(thread, thread_queue, th_clutch_timeshare_link) {
+ 		if (runq_scan_thread(thread, scan_context) == TRUE) {
+@@ -7115,6 +7152,7 @@
+ 
+ 	assert(thread_count == 0);
+ 	return FALSE;
++#endif /* XNU_HOSTED */
+ }
+ 
+ 

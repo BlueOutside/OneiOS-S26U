@@ -107,6 +107,24 @@ pub const CAMERA_FRONT: u32 = 2;
 /// hosted 0088 links (`CMCapture.framework/ONEIOSV54`) is the folder CMCapture opens.
 pub const CAMERA_MODEL: &str = "ONEIOSV54AP";
 
+/// The iPhone18,2's `/product baseband-chipset` (24B156's DeviceTree.v54ap.im4p): the baseband generation, which
+/// CommCenter's radio-module table is keyed by — the QcomBaseband port's reference publishes `mav16` for the same
+/// reason (`external/UniXNU/docs/porting/baseband.md`, "Add the selected cellular ADT nodes and product
+/// properties"). Without it the table has no entry for this board at all.
+pub const BASEBAND_CHIPSET: &str = "mav25";
+
+/// The root `compatible`'s first entry on the S26 Ultra's cellular tree, where the iPhone18,2 has its own `V54AP`.
+/// Two consumers want opposite things, exactly as with [`CAMERA_MODEL`]: 24B156's CommCenter parses the hardware
+/// model as `<letter><digits><suffix>` and needs the tuple that `V54AP` gives (`V`, 54, `AP`, release 2), while
+/// the per-board tables that key on an Apple name must not find one. `ONEIOSV54AP` parses to the same tuple and is
+/// in none of those tables; a boot with the bare `V54AP` there accepted the radio module and then never presented
+/// a frame (no `gpu: 10 s level` line at all), the same trap `camera-model=V54AP` hit on 2026-11-23.
+pub const MACHINE_MODEL: &str = "ONEIOSV54AP";
+
+/// The iPhone18,2's `/baseband config` (24B156's DeviceTree.v54ap.im4p, 40 bytes): ten little-endian u32 — the
+/// baseband's boot, wake and PPM timing budgets. Written value for value as the boot writes it.
+pub const BASEBAND_CONFIG: [u32; 10] = [250, 500, 0, 1000, 100, 100, 0, 0, 0, 100];
+
 // The board xnuhost emulates: where its windows are (physical addresses inside /arm-io).
 pub const BOARD_ARMIO_BASE: u64 = 0x1000;
 pub const BOARD_ARMIO_SIZE: u64 = 0x4000_0000 - BOARD_ARMIO_BASE;
@@ -248,6 +266,12 @@ pub struct Machine {
     /// holds only this property (no compatible: nothing matches it). None: no /baseband, as before.
     pub imei: Option<String>,
     pub native_cellular: bool,
+    /// The opt-in S26 Ultra variant of the guest baseband descriptor: the richer `/baseband` node (the iPhone18,2's
+    /// `imeisv` 14, `device-imei`, the 40-byte firmware `config`, the PPM budgets, `smc-thermal-report-version`,
+    /// `backpowering-pin-count`, `default-options`), `/arm-io/aop/iop-aop-nub` with `has-baseband`, and
+    /// `/product baseband-chipset` and `high-bandwidth-radio`. Off: the S24/S25 Ultra's four-property node and
+    /// /product stay byte-identical.
+    pub s26_baseband_node: bool,
     /// /product udid-version (24A446 V54's is 2: MobileGestalt's UniqueDeviceID is then CHIPID-ECID; without it adid
     /// and MobileGestaltHelper log `missing value for property udid-version`). None: no property, as before.
     pub udid_version: Option<u32>,
@@ -350,6 +374,7 @@ impl Default for Machine {
             mlb_serial_number: None,
             imei: None,
             native_cellular: false,
+            s26_baseband_node: false,
             udid_version: None,
             model_number: None,
             production_fuses: false,
@@ -660,6 +685,11 @@ fn words(values: &[u64]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
+/// The values as little-endian u32s: the width a device-tree property of numbers has.
+fn u32s(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
 impl Machine {
     /// Fills the windows for `ncpu` CPUs and the given devices from the BOARD_* layout.
     pub fn board(&mut self, ncpu: u32, kinds: &[DeviceKind]) {
@@ -786,6 +816,23 @@ impl Machine {
                 root.put_str("target-type", t);
             }
         }
+        // The S26 Ultra's cellular experiment (the opt-in s26_baseband_node) writes Apple's board triple first, with
+        // MACHINE_MODEL where Apple has the bare "V54AP" (24B156's DeviceTree.v54ap.im4p) — the trick CAMERA_MODEL
+        // already plays. libMobileGestalt reads the first entry as the hardware model, and 24B156's CommCenter
+        // parses that string as
+        // <letter><digits><suffix> (TelephonyUtilParseHardwareModel; on a string it cannot parse it logs
+        // "unrecognized machine/model" and instantiates NoBBRadioModule, docs/switches.md camera-model=). The
+        // invented "oneios,xnuhost" has no digit and cannot parse, so it stays as the last entry: a consumer that
+        // scans `compatible` still finds it, one that reads only the first entry does not. An identity tree brings
+        // its own board name, and the S24 Ultra's and S25 Ultra's trees are unchanged.
+        // ON. A parseable hardware model is what 24B156's CommCenter needs, and it is not what stops the frame: a boot
+        // with this as the root `compatible` draws as long as CommCenter refuses the radio module, and stops drawing
+        // when it accepts it (s948b notes, 2026-12-13). The modem path, not this string, is the thing to fix.
+        if id.is_none() && self.native_cellular && self.s26_baseband_node {
+            compatible.extend_from_slice(MACHINE_MODEL.as_bytes());
+            compatible.push(0);
+            compatible.extend_from_slice(b"iPhone18,2\0AppleARM\0");
+        }
         compatible.extend_from_slice(b"oneios,xnuhost\0");
         root.put("compatible", compatible);
         // The serial number Settings shows (xnuhost: an iOS 16.5 image set's, or identity-serial=; a made-up value, never
@@ -882,19 +929,59 @@ impl Machine {
             0
         };
         self.product(root.add("product"), id_product, cameras);
-        // xnuhost's identity-imei=: /baseband device-imei only (the node an iPhone keeps its IMEI in).
+        self.baseband(&mut root);
+        self.arm_io(root.add("arm-io"), cameras)?;
+        Ok(root)
+    }
+
+    fn baseband(&self, root: &mut Node) {
+        let imei = self.imei.as_deref().and_then(imei_property);
+        if !self.native_cellular && imei.is_none() {
+            return;
+        }
+        let bb = root.add("baseband");
         if self.native_cellular {
-            let bb = root.add("baseband");
             bb.put_str("compatible", "baseband,n41");
             bb.put_str("device_type", "baseband");
             bb.put_u32("class", 3);
-            bb.put_u32("imeisv", 13);
+            bb.put_u32("imeisv", if self.s26_baseband_node { 14 } else { 13 });
+            if self.s26_baseband_node {
+                // The scalar compatibility set plus the two data blobs the iPhone18,2's node carries and this board
+                // can honestly write: the 40-byte firmware `config` (timing budgets) and the PPM budgets. Left out:
+                // `baseband-heb`/`baseband-idc`/`AAPL,phandle` (phandles of nodes this board does not have), the
+                // `function-*` SMC/IOP descriptors (they name SMC functions to call), `interrupts` and
+                // `interrupt-parent` (no GIC line is wired to this node), `supports-cpms-via-spmi` (no SPMI channel),
+                // and `region-sku` (a placeholder the boot would fill from `syscfg`).
+                bb.put_u32("smc-thermal-report-version", 2);
+                bb.put_u32("backpowering-pin-count", 0);
+                bb.put_u32("default-options", 4);
+                bb.put("config", u32s(&BASEBAND_CONFIG));
+                bb.put_u32("ppm-max-budget", 10000);
+                bb.put_u32("ppm-low-budget", 1);
+                bb.put_u32("ppm-idle-budget", 10);
+            }
         }
-        if let Some(p) = self.imei.as_deref().and_then(imei_property) {
-            root.add("baseband").put("device-imei", p);
+        if let Some(value) = imei {
+            bb.put("device-imei", value);
+        } else if self.native_cellular && self.s26_baseband_node {
+            bb.put("device-imei", [0u8; 32]); // No real handset identifier requested from Android.
         }
-        self.arm_io(root.add("arm-io"), cameras)?;
-        Ok(root)
+    }
+
+    /// The AOP endpoint the baseband hangs off, at the path the iPhone18,2 has it: `/arm-io/aop/iop-aop-nub` carries
+    /// `firmware-name` and `has-baseband` (24B156's DeviceTree.v54ap.im4p), and `/arm-io/aop` its `device_type` and
+    /// `role`. No `compatible` and no `reg`, as with the `wlan` and `isp` nodes: no driver matches either node, so
+    /// nothing here claims an AOP, its registers or its firmware this board does not have.
+    fn aop(&self, io: &mut Node) {
+        if !(self.native_cellular && self.s26_baseband_node) {
+            return;
+        }
+        let aop = io.add("aop");
+        aop.put_str("device_type", "aop");
+        aop.put_str("role", "AOP");
+        let nub = aop.add("iop-aop-nub");
+        nub.put_str("firmware-name", "v54aop");
+        nub.put("has-baseband", [0u8; 0]);
     }
 
     fn chosen(&self, chosen: &mut Node) -> Result<(), Error> {
@@ -1141,6 +1228,14 @@ impl Machine {
             product.put_u32("udid-version", v);
         }
         product.put_str("model", "oneios,xnuhost");
+        // The iPhone18,2's cellular identity (24B156's DeviceTree.v54ap.im4p, /product): `baseband-chipset` names the
+        // baseband generation CommCenter's radio-module table is keyed by, and `high-bandwidth-radio` says the radio
+        // has a wide data path. Only with the S26 Ultra's opt-in node, so the S24 Ultra's and S25 Ultra's proven
+        // /product stay byte-identical.
+        if self.native_cellular && self.s26_baseband_node {
+            product.put_str("baseband-chipset", BASEBAND_CHIPSET);
+            product.put_u32("high-bandwidth-radio", 1);
+        }
         // The cameras (with the camera device only, so a host without one keeps the tree it had). 24A446's
         // libMobileGestalt answers video-camera from /product/camera being there (no property of it is needed;
         // iOSPlus10 adds it empty), and HWModelDescriptionForCamera (= ...ForAnalytics, ...ForAudio, ...ForPowerPerf,
@@ -1188,6 +1283,7 @@ impl Machine {
         intc.put_u64("redistributor-stride", self.gic_redist_stride);
         // launchd loads wifid only where the tree has a node named wlan; no driver matches it.
         io.add("wlan").put_str("device_type", "wlan");
+        self.aop(io);
         // MobileGestalt answers rear-facing-camera from IODeviceTree:/arm-io/isp camera-rear, front-facing-camera from
         // its camera-front, and still-camera (Camera.app's SBAppTags: SpringBoard shows the app only with it) from
         // either. The iPhone18,2's values are 1 (u32). No compatible and no device_type: no driver matches the node
@@ -1436,6 +1532,67 @@ mod memory_class_tests {
         // The default is off (no test of this crate sets the variable).
         assert!(std::env::var_os(MEMORY_CLASS_ENV).is_none());
         assert_eq!(Machine::default().memory_class, MemoryClass::Off);
+    }
+
+    #[test]
+    fn s26_baseband_is_gated_and_uses_one_node_without_host_identity() {
+        let mut m = Machine { s26_baseband_node: true, ..Default::default() };
+        let mut root = Node::new("device-tree");
+        m.baseband(&mut root);
+        assert!(root.children.is_empty());
+
+        m.native_cellular = true;
+        m.baseband(&mut root);
+        assert_eq!(root.children.len(), 1);
+        let node = &root.children[0];
+        assert_eq!(node.name(), b"baseband");
+        assert_eq!(node.get("compatible").and_then(|p| p.str()), Some("baseband,n41"));
+        assert_eq!(node.get("imeisv").and_then(|p| p.u32()), Some(14));
+        assert_eq!(node.get("device-imei").unwrap().value, [0u8; 32]);
+        assert!(node.get("interrupt-parent").is_none());
+        assert!(node.get("baseband-heb").is_none());
+        // The iPhone18,2's own blobs: the 40-byte firmware config and the PPM budgets.
+        assert_eq!(node.get("config").map(|p| p.value.clone()), Some(u32s(&BASEBAND_CONFIG)));
+        assert_eq!(node.get("ppm-max-budget").and_then(|p| p.u32()), Some(10000));
+        assert_eq!(node.get("ppm-low-budget").and_then(|p| p.u32()), Some(1));
+        assert_eq!(node.get("ppm-idle-budget").and_then(|p| p.u32()), Some(10));
+
+        let mut root = Node::new("device-tree");
+        m.s26_baseband_node = false;
+        m.imei = Some("000000000000000".into());
+        m.baseband(&mut root);
+        assert_eq!(root.children.len(), 1);
+        assert_eq!(root.children[0].get("imeisv").and_then(|p| p.u32()), Some(13));
+        assert_eq!(root.children[0].get("device-imei").unwrap().value[0], b'0');
+    }
+
+    /// The S26 Ultra's cellular identity lands where the iPhone18,2 has it: `baseband-chipset` and
+    /// `high-bandwidth-radio` in /product, and the AOP endpoint as /arm-io/aop/iop-aop-nub (not a root /aop). Off,
+    /// neither appears, so the S24 Ultra's and S25 Ultra's /product and arm-io stay as they were.
+    #[test]
+    fn s26_cellular_identity_is_product_and_arm_io() {
+        let mut m = machine(MemoryClass::Off, 6144);
+        m.native_cellular = true;
+        m.s26_baseband_node = true;
+        let t = m.tree().unwrap();
+        // The board triple first, ours last (see [`MACHINE_MODEL`]).
+        assert_eq!(
+            t.get("compatible").map(|p| p.value.clone()),
+            Some(b"ONEIOSV54AP\0iPhone18,2\0AppleARM\0oneios,xnuhost\0".to_vec())
+        );
+        let product = t.child("product").unwrap();
+        assert_eq!(product.get("baseband-chipset").and_then(|p| p.str()), Some(BASEBAND_CHIPSET));
+        assert_eq!(product.get("high-bandwidth-radio").and_then(|p| p.u32()), Some(1));
+        let nub = t.child("arm-io").unwrap().child("aop").unwrap().child("iop-aop-nub").unwrap();
+        assert_eq!(nub.get("firmware-name").and_then(|p| p.str()), Some("v54aop"));
+        assert_eq!(nub.get("has-baseband").map(|p| p.value.len()), Some(0));
+        assert!(t.child("aop").is_none());
+
+        m.s26_baseband_node = false;
+        let t = m.tree().unwrap();
+        assert!(t.child("product").unwrap().get("baseband-chipset").is_none());
+        assert!(t.child("product").unwrap().get("high-bandwidth-radio").is_none());
+        assert!(t.child("arm-io").unwrap().child("aop").is_none());
     }
 
     /// Off (the default): no property and the same tree, so the S24 Ultra's /product and identity hash stay as they

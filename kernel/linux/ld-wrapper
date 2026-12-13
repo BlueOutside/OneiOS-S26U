@@ -1,0 +1,19 @@
+#!/bin/bash
+# The ld the kernel build runs (unixnu-layout.sh installs this in CommandLineTools/usr/bin, in place of the plain
+# cctools symlink).
+#
+# cctools' ld64 loads the libLTO of the LLVM it was configured against through its own RUNPATH. On a host whose kernel
+# clang is newer than that LLVM (23.1.8 here, against the LLVM 18.1.3 the cctools build found) the reader refuses the
+# kernel's bitcode and the fileset reference's LTO link dies with:
+#   ld: could not parse object file ...lockd_mach.o: 'Unknown attribute kind (102)
+#       (Producer: 'LLVM23.1.8' Reader: 'LLVM 18.1.3')', using libLTO version 'LLVM version 18.1.3'
+# So load the libLTO that belongs to this layout's own clang (unixnu/llvm/bin/clang, the compiler the kernel is built
+# with), for this one process: a global LD_LIBRARY_PATH would also re-point the host clang's own libLLVM.
+here=$(dirname "$(readlink -f "$0")")
+root=$(cd "$here/../../../.." && pwd)
+clang=$(readlink -f "$here/../../../llvm/bin/clang" 2>/dev/null)
+if [ -n "$clang" ] && [ -d "$(dirname "$clang")/../lib" ]; then
+  lib=$(cd "$(dirname "$clang")/../lib" && pwd)
+  LD_LIBRARY_PATH=$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} exec "$root/cctools/bin/ld" "$@"
+fi
+exec "$root/cctools/bin/ld" "$@"

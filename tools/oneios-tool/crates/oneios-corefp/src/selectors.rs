@@ -29,10 +29,14 @@ pub const KEY_SEED: u32 = 7;
 /// number `[U]` — the whole-blob input fits no recovered frame).
 pub const VERIFY_IDENTITY: u32 = 8;
 /// Selector 21 (the recovered 552-byte in-place workhorse): a bag-scoped
-/// identity sign — the input frame `[mode][scope-len][scope][request]` parsed
-/// from the shared buffer, the 140-byte `OFS1` blob written at its head,
-/// out-length byref (mirrors Apple Music's
-/// `sign(DataBufferView, IBag, BundleInfoWrapper, byte)`).
+/// identity sign. Shorter frames are the OneiOS shape — the input frame
+/// `[mode][scope-len][scope][request]` parsed from the shared buffer, the
+/// 140-byte `OFS1` blob written at its head, out-length byref (mirrors Apple
+/// Music's `sign(DataBufferView, IBag, BundleInfoWrapper, byte)`). At exactly
+/// 552 bytes the frame is fairplayd.H2's multiplexed kernel RPC frame, whose
+/// first word is the operation: the scoped identity sign (`2`) is answered in
+/// place — the blob in the payload at offset 32, the consumed length at 544, a
+/// success status at 548 — and any other operation is relayed to user space.
 pub const SCOPED_SIGN: u32 = 21;
 /// Selector 22 (recovered NULL-input/byref-out query): the per-device identity
 /// blob — the self-signed `OFP1` certificate, 104 bytes.

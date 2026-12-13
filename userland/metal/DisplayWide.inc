@@ -33,8 +33,9 @@
 
 __attribute__((constructor)) static void oneiosDisplayWide() {
     if (strcmp(getprogname(), "backboardd")) return;
-    char args[1024] = {};
-    size_t size = sizeof(args) - 1;
+    // 4096: the hosted BOOT_LINE_LENGTH is 4096; a smaller buffer makes sysctlbyname answer ENOMEM (see ScreenRecord.inc).
+    char args[4096] = {};
+    size_t size = sizeof args;
     if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) || !strstr(args, "oneios-display-wide=1")) return;
     setenv("CA_FORCE_FP16_FRAMEBUFFER", "1", 1);
     bool stored = false;

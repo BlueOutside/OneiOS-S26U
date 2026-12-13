@@ -13,7 +13,10 @@ GPU clock settings, locked RAM, or thermal/return safeguards. Host tests are not
   These are separate workloads, not a controlled SHM-vs-DRM or charging A/B.
 - Both phones logged far more incoming continuous motion samples than guest reports. On the two known models, compare
   requested and actual sensor rate and guest delivery rather than assuming the received rate matches the configured rate.
-  Set `s24-motion-coalesce=0` in the session configuration to restore per-event delivery without turning sensors off.
+  `s24-motion-coalesce` no longer restores per-event delivery (2026-12-11): every phone paces the guest's motion frames
+  at `sensors-hz`, because on a hub running faster than that rate per-event delivery handed the guest one frame per
+  sample (12611 of 13757 refused in a minute on an SM-S948B). Read the `sensors: 60 s:` line's requested, chosen and
+  hub rates and its guest cadence instead.
 
 ## Latest SM-S928U log and current main (2026-12-09)
 

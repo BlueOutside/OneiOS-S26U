@@ -45,8 +45,9 @@ static bool bootValue(const char *args, const char *key, char *out, size_t size)
 }
 
 __attribute__((constructor)) static void apply() {
-    char args[1100] = {};
-    size_t size = sizeof(args) - 1;
+    // 4096: the hosted BOOT_LINE_LENGTH is 4096; a smaller buffer makes sysctlbyname answer ENOMEM (see ScreenRecord.inc).
+    char args[4096] = {};
+    size_t size = sizeof args;
     if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) != 0) return;
     char said[192] = {};
     auto note = [&](const char *what) {

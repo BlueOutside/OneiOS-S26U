@@ -69,8 +69,9 @@ static bool oneiosBootWord(const char *args, const char *word) {
 static bool gOneiosBoCacheIdle = true;
 
 __attribute__((constructor)) static void oneiosPoolCutSwitch() {
-    char args[1024] = {};
-    size_t size = sizeof(args) - 1;
+    // 4096: the hosted BOOT_LINE_LENGTH is 4096; a smaller buffer makes sysctlbyname answer ENOMEM (see ScreenRecord.inc).
+    char args[4096] = {};
+    size_t size = sizeof args;
     if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0)) return;
     if (oneiosBootWord(args, "oneios-pool-cut=0")) setenv("METAL2VULKAN_POOL_USE_WINDOW_S", "0", 1);
     if (oneiosBootWord(args, "oneios-idle-spares=0")) setenv("METAL2VULKAN_IDLE_SPARES", "0", 1);

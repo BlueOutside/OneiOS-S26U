@@ -2833,7 +2833,11 @@ provisioning** surface in software under the RECOVERED wire shapes of the shippe
 (`kernel/patches/oneios-hosted/fairplay/ABI-fairplayd.md`: `IOConnectCallStructMethod` only, 209 call sites;
 21 the 552-byte in-place workhorse, 22/23 NULL-input/byref-out queries, 26 the 16-byte control op) — selector
 21 scoped identity sign (the `OFS1` blob: a self-signed, per-device certificate whose root is derived from the
-Data store's identity, bound to a caller scope label and optional request, mode byte 0 basic / 1 full); selector
+Data store's identity, bound to a caller scope label and optional request, mode byte 0 basic / 1 full); at
+fairplayd.H2's own 552-byte size the same selector carries Apple's multiplexed kernel RPC frame, whose
+operation word `arg0 = 2` (the scoped identity sign) is answered in place — the `OFS1` blob in the payload at
+offset 32, the consumed length at 544 and a success status at 548, the caller's header untouched and bound as
+the blob's request hash — instead of the `kIOReturnNotReady` an unanswered frame returned; selector
 22 device identity (the `OFP1` certificate); selector 23 hardware info (the **new** operation the
 AppleMediaServices evidence demands: a 24-byte kind-tagged record, kind in 1..20, `OHW1`, OneiOS's own kind
 allocation); selector 26 device type (the OneiOS code first-word, model prefix in the 16-byte frame); selectors
@@ -3213,3 +3217,163 @@ end of the last `oneios-disable-jobs-add=` list until the line fits (docs/booter
 **Tested:** `git apply --check` against xnu-12377.121.6's `boot.h` and `pe_bootargs.c`, which no earlier patch in
 the UniXNU or hosted series touches; host tests (`runtime/host-tests.sh`: loader layouts at 608, 1024 and 4096,
 `config::tests::old_kernel_line`; `kernel/tests/host.sh`). **Not built into a kernel yet, not booted.**
+
+## 0133-jetsam-metal-daemon-limits.patch (2026-12-12, the Weather app's precipitation map)
+
+**Found: the S26 Ultra's "Weather crashes when I scroll past the rain card" is a jetsam kill of Apple's map snapshot
+service, not a graphics fault.** The takeover session of 2026-12-12 17:29 (iOS 27.2.1 24B156, `kernel.kc 4d26352a`,
+runtime 0.1.80) logged, while the owner scrolled past the card:
+
+```
+kernel.development[0] [com.apple.xnu:memorystatus] memorystatus: com.apple.MapKit.SnapshotService [859] exceeded mem
+    limit: InactiveHard 14 MB (fatal)
+kernel.development[0] [com.apple.xnu:memorystatus] memorystatus: killing_specific_process pid 859
+    [com.apple.MapKit.SnapshotService] (per-process-limit 0 4s rf:- type:daemon) 74898KB
+launchd[1] ... exited with exit reason (namespace: 1 code: 0x7) - JETSAM_REASON_MEMORY_PERPROCESSLIMIT, ran for 42264ms
+```
+
+The process ran 42 s, drew the map, and was killed 73 MiB into a 14 MB band (`iconservicesagent` went the same way,
+and `Siri AI` was killed by `highwater` at 22 MB). The band is iOS's own stock daemon value: the copy of
+`com.apple.jetsamproperties.V54.plist` the kernel shows over `/System/Library/LaunchDaemons` (0098) carries it.
+
+**The seed's override is not applied.** The image's root tweaks raise both labels to 128 MB
+(`ActiveSoftMemoryLimit`/`InactiveHardMemoryLimit` for kinds `Daemon` and `XPCService`) in
+`oneios/preboot/Cryptexes/Supplemental/System/Library/JetsamProperties/com.apple.jetsamproperties.cryptex.plist`, which
+the first-start unpack put on the Data store: read back out of the phone's `data.seed` it is well formed, and the
+session's Data store came from that seed. iOS still used 14 MB. Why the Supplemental copy is not consulted is **not
+established**: candidates are that iOS 27.2.1 reads it only when `cryptexd` mounts that cryptex (this tree unions the
+path, 0004) or that the merge wants a `Version5`/another key layout. The kernel-side ceiling below does not depend on
+that, and a seed is only needed for the first start of a Data store while this needs none.
+
+**What it does.** `task.c`'s footprint-ledger callback logs the breach and calls
+`memorystatus_on_ledger_footprint_exceeded`, where the fatal per-process kill is decided. A listed process is now held
+to its own ceiling instead of the band: below it the fatal kill is dropped (the process runs on), above it the band's
+kill stands. The system-wide jetsam, the compressor and the VM's pressure path are untouched, so a runaway is still
+killed by them; this only says the stock daemon low-water band is not the right limit for a process that loads
+NativeAdrenoMetal and Turnip (`docs/gpu.md`: tens of MB of GPU memory in the client's own footprint). Default table:
+`com.apple.MapKit.SnapshotService` 384 MB, `com.apple.iconservices.iconservicesagent` 256 MB.
+`oneios-jetsam-limit=0` turns it off; `oneios-jetsam-limit=NAME:MB,...` (at most 8) replaces the table. The first time
+a process is held:
+
+```
+oneios-jetsam-limit: com.apple.MapKit.SnapshotService [859] 73 MB held past the fatal per-process band (ceiling 384 MB)
+```
+
+**Not changed:** the plist, the bands, `kern.max_task_pmem` (3376 MB) and every jetsam reason. The plist's own
+`ActiveSoftMemoryLimit` still governs the soft path, and the guests' 5052 MiB `hw.memsize` (a 12 GB phone running
+`ram=auto`'s 5120 MiB share) is a separate question: `ram-view` is off, so iOS also sizes for a small phone
+(`device-perf-memory-class=3`).
+
+**Status 2026-12-12 (NOT in the series): it panics at boot on the phone.** The kernel built with it
+(`xnu.macho 2b5667f5…`, `kernel.kc 89ead381…`) ended the takeover session 35 s in with
+`panic(cpu 7): Kernel data abort. at pc 0x0000002004422360` — a pc in the guest's user window, i.e. a branch
+through a pointer that is not kernel text, while the last lines are `sheng-exc` frames of a user
+process's trap. The same tree with the patch taken out of the series builds and boots (session up,
+0 panics), so the patch, or the 16 kB it adds to the middle of `bsd/kern`'s text, is what breaks it: the
+prelink pairs 458 of its 1187 unpaired kext-facing functions **by link order** (`align`), and text added
+in the middle of the kernel is exactly what that can mis-pair. Not yet known which of the two it is. A
+retry should keep the hook to one call in `memorystatus_on_ledger_footprint_exceeded` and put the table
+and the parse in a source under `drivers/` (linked last, as the board archives are), then check the
+prelink's `align` line against this one.
+
+## 0134-clutch-timeshare-torn-queue.patch
+
+A clutch bucket's `scb_thread_timeshare_queue` is walked at every tick by `sched_clutch_timeshare_scan()`
+(`osfmk/kern/sched_prim.c`); its entries are added and removed under the pset lock by
+`sched_clutch_thread_insert()` / `sched_clutch_thread_remove()`. On the S26 Ultra the walk followed
+`0x6896200d1326c4cd` — a pointer with a PAC signature, not a kernel address — and the data abort it took
+ended the boot (2026-12-12, `kernel.kc 5ac221ff`, 37 s in). Symbolized from the kc: the collection's
+`__TEXT_EXEC` is at `0xfffffff00ab94000` (`kernel.kc.prelink.json`, `statistics.segment_layout`) and the
+`.kc`'s own symbol table (73 236 entries, `llvm-nm`) names the frames:
+
+    pc       _sched_clutch_timeshare_scan + 0x68        ldr x8, [x24, #0x98], x24 = 0x6896200d1326c435
+             _sched_clutch_thread_update_scan + 0x224
+             _sched_timeshare_maintenance_continue + 0xcc
+             _Call_continuation + 0x70
+             _sleh_synchronous + 0x1224
+             _hosted_exception_upcall_entry + 0x18
+
+**Status 2026-12-12: in the series — a guard, not a cure.** The same `kernel.kc` panicked twice in a row and
+then booted clean (session at `ready`, `Kernel data abort` count 0), so the torn queue is a race and what
+tore it is not known yet. The session's own `session/xnuhost.log` is what carries a panic, and the next boot
+overwrites it — rotate it before the next session, or the occurrence is lost as this one was. The patch keeps
+the walk inside `HOSTED_KERNEL_VA_MIN..HOSTED_KERNEL_VA_MAX` and stops at the first entry outside it, printing
+`oneios: clutch bucket timeshare queue torn: entry …, head …, count …` once, so the next occurrence names the
+bucket it came from. A non-hosted build keeps the stock loop.
+
+## 0135-audio-tunings-speaker-chain.patch (2026-12-12, the ringer's volume on the S26 Ultra)
+
+**The fault (phone, `fix/s26-ultra-s948b`):** the media volume works — Control Center's slider moves the Speaker's
+one `'vlme'` control and the staged `DroidVMAudio.cpp` applies its curve (`DroidVMAudio: speaker volume 76 of 128
+(-9.8 dB, gain 21952 of 65536)`, `docs/hardware.md` section 6) — while the ringer is stuck at full blast: dragging
+the ringer slider (Settings > Sounds & Haptics, `SHSRingerControl setVolume:`, `AVAudioSessionCategoryRingtonePreview`)
+changes nothing audible and the driver logs no volume set. The same session's capture: one volume change in the
+ringer's window against ten for the Control Center slider, whose sets are MediaExperience's
+`MXSMPerformVolumeOperation` with `category Audio/Video`.
+
+**Why the ringer is not the Speaker's hardware volume:** IOAudio2 controls carry no category. The Speaker publishes
+one control, `('vlme' over 'levl', scope 'outp', element 0)`, whose 0..128 steps and range map the HAL turns into
+`kAudioDevicePropertyVolumeScalar`/`…ToDecibels` (`tools/oneios-tool/crates/oneios-kernel/src/staged/audio.rs`,
+blocks "fix-audio-volume" and "fix-audio-curve"), and the Audio/Video route is what drives it. The ringer is a
+*category* volume of the ringtone's own stream ("Ringtone"/"RingtonePreview" in MediaExperience and audiomxd's
+`cmsm*` system-sound path), which is applied in software to that stream. A second IOAudio2 control would not be
+addressable for it — nothing in the guest asks a device for a category — so what the ringtone's stream needs is a
+place where a software volume can act.
+
+**Where that place is.** VirtualAudio makes each output port's "port pact" with a DSP chain and loads the chain's
+settings from `/Library/Audio/Tunings/<hardware model>/VAD/<chain>` (`.dspg`, `.austrip`, `.propstrip`), then
+`Generic/VAD/<chain>`; with no files it logs `RoutingSettings_Aspen.cpp:700 Cannot find strips file
+oneios,xnuhost/VAD/<chain>` (0086's finding for the Actuator). audiomxd's aggregate then fetches that port's
+*software volume command* and, with none, logs `AggregateDevice_CommonBase.cpp:302 failed to fetch software volume
+command on AggregateDevice [ … ] with port [ type: pact; uid: Actuator; conn: 1 ]`, and no software volume of the
+port is applied. On the Actuator that line is benign — its unit, AUVolumeForHaptics, has `_swv` 0, haptics using
+their own intensity — but on the Speaker's port it is the ringer's volume with nowhere to go. 0086 links the
+Actuator's chain only (<model>/VAD/d42_actuator_general → AID8022/VAD/actuator_general); the Speaker's has never been
+linked, which is consistent with a media route that needs no chain (it is volume-mode HardwareOnly, so its volume is
+the hardware control) and a ringer that needs one.
+
+**The patch.** In the Data folder 0078 makes and 0086 turns into a folder of links, before launchd, one link per
+extension that exists in `AID8022/VAD` (the V54's acoustic-id folder, 0086's source). Nothing of Apple's is copied;
+the links resolve through 0078's union over `/Library/Audio/Tunings`:
+
+    /private/var/oneios/addons/AudioTunings/oneios,xnuhost/VAD/d42_speaker_general.austrip
+        -> ../../AID8022/VAD/speaker_general.austrip            (.dspg and .propstrip too, as many as are there)
+
+`oneios-audio-tunings-speaker=STRIP` names Apple's strip (default `0`: off, so every other phone is unchanged);
+the chain's name is derived as `d42_<STRIP>`, exactly as 0086's `d42_actuator_general` sits over
+`actuator_general`, and `oneios-audio-tunings-speaker-chain=NAME` overrides it — it must match audiomxd's own
+`Created virtual stream for [vzzz] … with DSP chain '<NAME>'` line, which is the only authority on the name. When the
+named strip is not there, the line lists the candidates it looked for, so one boot names the right one.
+
+**Risks, named.** The chain brings Apple's `AUSpeakerProtection` with it, tuned to the iPhone's driver: the same class
+of risk that made the project decline `/product/audio acoustic-id 8022` for *every* route (`docs/hardware.md` section
+5). A boot whose Speaker goes quiet, clips or is limited is that unit — turn the boot argument off (one setting, no
+kernel change). `oneios-audio-tunings=0` disables this too (nothing is mounted and the function is not reached).
+
+**The phone check, one boot** (`oneios-audio-tunings-speaker=speaker_general` in the session's `boot-args-add`):
+
+- Kernel, the entry made: `oneios-audio-tunings-speaker: /private/var/oneios/addons/AudioTunings/oneios,xnuhost/VAD/
+  d42_speaker_general -> AID8022/VAD/speaker_general (dspg 1, austrip 1, propstrip 1; 3 entries made: the speaker's
+  DSP chain)`. Not made: `… no /Library/Audio/Tunings/AID8022/VAD/speaker_general.dspg: looked for
+  speaker_general=0 speaker=1 … (audiomxd's "Cannot find strips file" line names the chain it asked for; …)`, which
+  says both that the strip name is wrong and which names do exist.
+- Guest, before the patch (any boot): `Created virtual stream for [vzzz] … with DSP chain 'd42_<name>'` for the
+  Speaker's stream (this names the chain 0135 must link), then `Cannot find strips file oneios,xnuhost/VAD/<name>`,
+  then `failed to fetch software volume command … with port [ … uid: Speaker … ]`.
+- Guest, after the patch: no `Cannot find strips file` for that chain; `DSPChainConfig:d42_speaker_general …` and
+  `Instantiated DSP Processor type '…'` lines (which unit types, so a protection unit is named); and the one that
+  decides: **no** `failed to fetch software volume command … uid: Speaker`.
+- The behaviour that proves the volume now acts: with a ringtone playing, drag the ringer slider — xnuhost's
+  `guest PCM peak` (the host log) moves while `DroidVMAudio: speaker volume N of 128` does **not**. That pairing is
+  the fix: the ringer's volume is applied in the guest's DSP, not at the device's gain.
+
+**What a failed attempt looks like (so the same config is not booted twice).**
+
+- `DSPChainConfig` present, no `Cannot find strips file`, but `failed to fetch software volume command … uid: Speaker`
+  still logged: the software volume command does not come from the chain, and the strip is the wrong lever. The next
+  reading is VirtualAudio's port property (`kVirtualAudioPortPropertySoftwareVolumeEnabled`, read by audiomxd's
+  `-CMVAEndpoint-` code) and the route's volume mode in VirtualAudio's routing database — not another boot of this.
+- The command gone, but `guest PCM peak` unmoved by the ringer slider while the chain instantiated: the chain loads
+  without a software-volume-capable unit for this port. The next fix is our own strip (`d42_speaker_general.dspg` +
+  `.austrip` written by us, the "a file of ours in place of the link" step 0086 names), not Apple's.
+- The Speaker quiet or limited in every app: Apple's protection unit — turn `oneios-audio-tunings-speaker` off.

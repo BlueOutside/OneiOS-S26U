@@ -326,15 +326,64 @@ static TABLE: [HostDevice; 14] = [
     // not a default here: session-mode=takeover turns it on (xnuhost's config), session-mode=hosted keeps it off on every
     // phone. The native-touchscreen priority (xnuhost's input::accept_touch) and the cpu-hw-trip-* exclusion (thermal)
     // already apply on every phone.
-    // hz=60 and clocks-top=oneui [F YMGPwcca/OneiOS integration/sm8850-upstream, deploy/sm8850-upstream/README.md,
-    // SM-S948B S948BXXS4BZIG, 2026-12-07; not booted with this row]: the fork's physical sessions of upstream's runtime
-    // run the guest at hz=60 (its session.conf) with One UI's CPU ceilings kept through the takeover (2ced4b8a).
-    // Session 27060: guest ready, two 1440x3120 scanouts, and its thermal guard still returned at a 91.1 C CPU zone
-    // (cpu-1-1-1) with the stock ceilings; at 80% of them the guest ran 155.4 s to a normal in-place return (13584);
-    // Metal ran in 22370 (26.6-31.2 guest frames/s at 1440x3120 @3x). The hardware tops (clocks-top=hardware: the
-    // switch lifts One UI's caps) would run this phone hotter than any session it has had. hz=120 or
-    // clocks-top=hardware in xnuhost.conf take them back. The fork's 80% ceiling has no key here (clocks-top=oneui
-    // keeps One UI's, never under 60% of the top).
+    // hz=120 and clocks-top=hardware (2026-12-11, a hosted session on a real SM-S948B, runtime 0.1.80, iOS 27.2.1
+    // 24B156; this replaces the fork's hz=60 + clocks-top=oneui, which came from its own session.conf, not from this
+    // phone failing at 120). What the phone's own log showed: "guest frame 1440x3120 at 60 Hz", sheng-vsync=60, and
+    // "policy6 (cpu6-7) busy 53%, mean 2503 of 4742 MHz, at the top 0%" on every 30 s sample, while the guest reached
+    // only 23.4-44.8 frames/s against a 16.7 ms budget (flush -> next submission 12.6 ms p50 on the render server
+    // alone, GPU 6.3 ms p50: CPU-bound, not GPU-bound). galaxy-s26 is the same SM8850/canoe/Adreno 840 and runs
+    // hz=120 + clocks-top=hardware, measured cooler (2026-12-08: 51.0 C -> 43.5 C at 120 Hz, 0 fence timeouts, 0
+    // dropped frames); its row warns that One UI idles policy6 at cpufreq_max_limit=1747200. One UI's caps are what
+    // held the prime cores at ~2.5 GHz. hz=60 or clocks-top=oneui in xnuhost.conf take them back.
+    // thermal-cap-dwell-ms=60000 (was 120000): this session went to a 448 uclamp cap at case 51.9 C / SoC 103.5 C and
+    // held it for the full two minutes, though it fell back to 47.4 C / 80.6 C almost at once. 60 s is galaxy-s26's.
+    // thermal-cap-uclamp-max stays 448 (the S26 Ultra's chassis against galaxy-s26's 320), and
+    // ONEIOS_THERMAL_SOC_TRIPS=1 + ONEIOS_THERMAL_SOC_SAMPLES=3 add the SoC's own trips to the case policy: the SoC
+    // read 103.9 C while the case was still 48.9 C, so the case alone was not seeing the heat.
+    // hw-backend-haptics=treble + hw-backend-fallback=1 [F 2026-12-11]: the native path fails outright on this unit.
+    // "haptics: on: /dev/input/event6 (sine effects, period 4..10 ms, level 40..255)" and then, at the end,
+    // "haptics: counters: 14 requests from the guest (12 vibrate, 2 stop), 0 effects played, 0 stopped, 12 failed on
+    // /dev/input/event6". The guest half was healthy throughout (FigVibrator published, Actuator I/O started by
+    // audiomxd, /dev/oneios-haptic ready). docs/hardware.md 7h listed this phone among those with verified native
+    // sec_vibrator_inputff; that is not true for SM-S948B. treble keeps the HAL first and evdev behind it, exactly as
+    // galaxy-s26 does for the same actuator family.
+    // cpu-pin=1, memory-class=auto, task-trim-idle=20 and brightness-hold-off=1 are galaxy-s26's, on the same 12 GB
+    // SM8850. This session ran memory-class=off and brightness-hold-off=0 and reached "the host at its lowest
+    // MemAvailable (2243 MiB, 209 s after the start)" with the guest holding 4608 MiB locked.
+    // boot-args-add: oneios-fault-around=8 and the wider disabled-job list are the set galaxy-s26 measured on this
+    // SoC (2026-12-08), and the S24 Ultra carries fault-around=8 too (Boot 15k: 5.1M TLB fills/30 s without it). The
+    // added daemons are the ones galaxy-s26 turns off with no loss: biom, modelcatalogd, analyticsd, photoanalysisd,
+    // suggestd, siriknowledged, spotlightknowledged, spotlightknowledged.updater, tipsd, triald, tailspind,
+    // followupd, gamed, parsec-fbf.
+    // cell-iradio=1 (2026-12-12): in a session whose uplink is the phone's mobile data (wifi=cell, or
+    // wifi-cell-if-no-wifi=1 with One UI's Wi-Fi off) xnuhost becomes rild's IRadio client for the READY SIM's slot and
+    // logs the registration it gets back. It does nothing while the uplink is Wi-Fi, and galaxy-s26 (the same SM8850)
+    // carries it. This phone's 2026-12-12 session had the native modem bridge enabled and made all 10 pdp_ip units
+    // ("cellular: native modem bridge enabled", "ONEIOS BB: data interfaces: pdp_ip0 .. pdp_ip9, 10 made; cellular
+    // plumbers IPv4 0, IPv6 0") but no `cell:` line at all, because the session's uplink was Wi-Fi and the row carried
+    // neither key. wifi-cell-if-no-wifi=1 is deliberately NOT a default here: it would move the session onto mobile
+    // data whenever One UI loses Wi-Fi; `oneios-tool phone conf set wifi-cell-if-no-wifi=1` is the per-session opt-in
+    // (docs/cellular.md 9).
+    // oneios-audio-curve-db=60 (2026-12-12): the speaker curve's depth, in dB. This phone's own session applied -9.0 dB
+    // at half volume and -15.5 dB at the slider's floor (step 44 of 128, "DroidVMAudio: speaker volume 44 of 128 (-15.5 dB
+    // applied)"), far past an iPhone's speaker at the same slider position, and the owner heard it at the bottom of the
+    // scale ("way too loud at 1%"). 60 dB deep is -15 dB at half and -58 dB at the floor, and it keeps the shape iOS
+    // expects. The default stays 36, the curve every other phone measured, so only this row moves.
+    // gpu-anim-hold-ms=1200 and cpu-ui-hold-ms=250 stay as they were (the S24 Ultra's validated ramp): galaxy-s26's
+    // 400/100 were measured on a 1080x2340 panel, and this panel is 1440x3120, 1.8x the pixels for the same GPU.
+    // width=1179, height=2556, scale=3, artwork-subtype=2556 [F 2026-12-11]: the panel natively gives a 480x1040-point
+    // guest frame, which is the frame of no Apple device, so SpringBoard laid the status bar out from the artwork
+    // subtype the 0 default picks off this panel (2868, a 440x956-point Pro Max) while the canvas was taller: its
+    // session reported the clock and the indicator row sitting far inside the top edge, and the 1440x3120 frame is
+    // 1.8x galaxy-s26's pixels. 1179x2556 at @3x is 393x852 points (the iPhone Pro grid, the same 9:19.5 aspect as this
+    // panel, subtype 2556 matching the canvas), which is exactly what docs/s25.md 692 and issue #121 landed for the S25
+    // Ultra's status bar, and it renders 33% fewer pixels for the same GPU. The S24 Ultra is left on its native frame:
+    // it is the validated reference and this row must not change its behaviour.
+    // display-resolution=native in OneOS -> Switches -> Display still takes the full 1440x3120 QHD+ back, and
+    // corner-radius stays at its 0 default until a session at this frame shows the corner clipping galaxy-s26's 39
+    // guards against.
+    // All of this needs an A/B boot on the phone (frame:, touch:, thermal: lines) before it is called measured; the
+    // session above was hosted, so it also cannot show what takeover would give back.
     HostDevice {
         name: "galaxy-s26-ultra",
         label: "Galaxy S26 Ultra (SM-S948, SM8850)",
@@ -343,25 +392,42 @@ static TABLE: [HostDevice; 14] = [
         socs: &["SM8850"],
         platforms: &["canoe"],
         config: &[
+            "width=1179",
+            "height=2556",
+            "scale=3",
+            "artwork-subtype=2556",
             "encoder=auto",
             "session-mode=takeover",
             "display-ack=send",
+            "cpu-pin=1",
+            "brightness-hold-off=1",
+            "memory-class=auto",
+            "ram-session-reserve=2048M",
+            "task-trim-idle=20",
+            "hw-backend-haptics=treble",
+            "hw-backend-fallback=1",
             "gpu-level=deadline",
             "s26-gpu-refresh-budget=1",
             "s26-gpu-blob-prep=1",
             "gpu-anim-hold-ms=1200",
             "cpu-ui-hold-ms=250",
             "sensors-hz=20",
-            "ram-session-reserve=2048M",
             "thermal-cap-uclamp-max=448",
-            "thermal-cap-dwell-ms=120000",
-            "hz=60",
-            "clocks-top=oneui",
-            "boot-args-add=oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
+            "thermal-cap-dwell-ms=60000",
+            "hz=120",
+            "clocks-top=hardware",
+            "cell-iradio=1",
+            "boot-args-add=oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd,com.apple.biomed,com.apple.modelcatalogd,com.apple.analyticsd,com.apple.photoanalysisd,com.apple.suggestd,com.apple.siriknowledged,com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,com.apple.tipsd,com.apple.triald,com.apple.tailspind,com.apple.followupd,com.apple.gamed,com.apple.parsec-fbf oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-audio-curve-db=60 oneios-prox=1 oneios-baro=1 oneios-fault-around=8",
         ],
         env: &[
             "ONEIOS_BRIGHT_MAX=2300",
             "ONEIOS_AUDIO_PROBE_PREFILL=1",
+            // 2026-12-12: the speaker stream is pinned to 60% of One UI's media index, not its top. The owner's session
+            // on this phone found the top of the scale far past an iPhone's even with the guest's curve at -11.1 dB
+            // (step 57), so iOS's curve now works from 60% (about -8 dB below the top on this scale) up.
+            "ONEIOS_AUDIO_HOST_VOLUME=60%",
+            "ONEIOS_THERMAL_SOC_TRIPS=1",
+            "ONEIOS_THERMAL_SOC_SAMPLES=3",
             "ONEIOS_CPU_FAST_FIRST=1",
             "ONEIOS_CPU_PIN_CORE_CTL=1",
         ],

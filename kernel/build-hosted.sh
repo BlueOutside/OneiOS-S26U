@@ -23,6 +23,44 @@ oneios_tool "$ROOT"
 case "$ONEIOS_TOOL" in /*) ;; *) ONEIOS_TOOL=$PWD/$ONEIOS_TOOL ;; esac
 REFERENCE=()
 [ "${XNU_FILESET_REFERENCE:-0}" != 1 ] || REFERENCE=(--reference)
+# The layout's own LLVM first: its llvm-objcopy (23) writes the Mach-O late objects the storage archive needs, where the
+# host's /usr/bin one (18) refuses them ("option is not supported for MachO"). unixnu-layout.sh installs it there.
+toolchain_prefix=${XNU_LINUX_PREFIX:-$ROOT/out/toolchain}
+if [ -d "$toolchain_prefix/unixnu/llvm/bin" ]; then
+  PATH="$toolchain_prefix/unixnu/llvm/bin:$PATH"
+  export PATH
+fi
+# The build tree is metadata-bound. out/kernel-hosted-NAME holds the staged sources, .cache/xnu-work and a whole XNU
+# object tree: 1.6 GiB in tens of thousands of small files, and make stats every one of them on each run. A repository
+# on a Windows drive under WSL is drvfs, where creating 1500 small files takes 6.5 s against 43 ms on the VM's own disk
+# (measured 2026-12-12, and the hosted build ran 9 of its minutes there). So when the repository is not on a native
+# filesystem the tree lives on one and out/kernel-hosted-NAME is a symlink to it; an existing tree is moved over once.
+#   ONEIOS_BUILD_DIR=DIR     where the trees live (default: $HOME/.cache/oneios-build)
+#   ONEIOS_BUILD_ON_DRVFS=1  keep the tree inside the repository (the layout before 2026-12-12)
+hosted_suffix=""
+[ -z "${HOSTED_OUT}" ] || hosted_suffix="-${HOSTED_OUT}"
+hosted_tree="$ROOT/out/kernel-hosted${hosted_suffix}"
+if [ "$HOST" = Linux ] && [ "${ONEIOS_BUILD_ON_DRVFS:-0}" != 1 ]; then
+  case "$(stat -f -c %T "$ROOT" 2>/dev/null || echo native)" in
+    msdos|vfat|exfat|fuseblk|9p|v9fs|virtiofs|cifs|smb2|smbfs)
+      build_dir=${ONEIOS_BUILD_DIR:-$HOME/.cache/oneios-build}
+      if [ -d "$hosted_tree" ] && [ ! -L "$hosted_tree" ]; then
+        mkdir -p "$build_dir"
+        echo "build-hosted: moving the tree to $build_dir (a copy, once: the repository is not on a native filesystem)"
+        rm -rf "${build_dir}/kernel-hosted${hosted_suffix}"
+        mv "$hosted_tree" "$build_dir/" || {
+          echo "build-hosted: could not move $hosted_tree to $build_dir; set ONEIOS_BUILD_DIR to a filesystem with room" >&2
+          exit 2
+        }
+      fi
+      if [ ! -e "$hosted_tree" ]; then
+        mkdir -p "$build_dir"
+        ln -s "${build_dir}/kernel-hosted${hosted_suffix}" "$hosted_tree"
+        echo "build-hosted: the tree is $build_dir/kernel-hosted${hosted_suffix} (symlinked as out/kernel-hosted${hosted_suffix})"
+      fi
+      ;;
+  esac
+fi
 # The Rust builder keeps the former shell ordering and freshness invariants, checked by kernel/tests/host.sh:
 #   "$ROOT/kernel/fetch.sh" Droid-VM-UniXNU
 #   "$ROOT/kernel/linux/setup-toolchain.sh"

@@ -1473,6 +1473,15 @@ no `AGX*` user-client call from backboardd). Now:
   `native_ram_block_gpu_addon` in `gpu/OneiOSAdreno.cpp` finds it). The kernel writes its files into Data first, so a
   rebuilt plug-in needs no new seed. Its CDHashes must still be in the image's `overlay/userland/owner-trust.json` (or
   folded in from `<runtime>/kernel/gpuaddon.cdhashes` on the runtime fallback).
+- The sidecar must come from the same tree as the kernel. A plug-in built from another revision loads, and then the
+  kernel's hand-off to its user-space half faults within a minute of the first `oneios-gpu-open`:
+  `PAC failure from kernel with DA key while authing x16 at pc 0x000000200413e9ac` (the pc is a guest user address —
+  the kernel branched through a pointer that pointed into user space) or `Invalid spinlock … <0x0 0x0>
+  @locks_arm.c:343` just after `drm2kgsl: context N: power constraint off` (S26 Ultra, 2026-12-12, takeover and
+  hosted alike; the same kernel booted fine with the sidecar built from its own tree). Rebuild the bundle from the
+  branch (`build guest metal`), merge it into the staged sidecar — `oneios-tool ios addon OUT --merge <staged
+  sidecar> --metal <new bundle> --replace`, then `phone addon OUT` — and boot again. `sheng-gpu-addon=0` is the safe
+  state while a sidecar is suspect: the guest composites on the CPU, slower but stable.
 - The grant was not the gate for `backboardd`: `grantedProcesses` always names it. The other Metal clients are granted by default too (table below). Naming them was not enough: with both class chains adopted the sandbox decides the open, and the iPhone's profiles refused `iconservicesagent` every open (`0xe00002e2`, the home screen without icons). `0033-gpu-grant-decides.patch`: the grant decides for the processes it names; the rest are the sandbox's, as before.
 
 Log lines (always on):
@@ -2495,3 +2504,9 @@ re-signed by both: the same bytes).
 showed it to iOS (section 5.1), and that patch has compiled but not run. Whether dyld and AMFI of this guest accept the binaries, whether the
 writes above have the effect they have on the iPad, and whether MetalCheck passes are all open.
 
+
+### Radeon AIR shader reuse and persistent cache
+
+The Xclipse/Radeon Metal add-on shares live vertex and fragment stages within one Gallium context when the lowered input NIR is identical. Pipeline state such as blending stays separate. Destroying a pipeline drops its reference; the last owner deletes the driver stage. The radeonsi ACO cache is enabled and uses a build ID derived from the Mesa pin, patches, and iOS toolchain. The plug-in prefers Metal's per-process cache container, then Darwin's cache directory, then a process directory under HOME. An existing `MESA_SHADER_CACHE_DIR` wins. `MESA_SHADER_CACHE_DISABLE=true` disables persistence and `RWA_DISABLE_STAGE_CACHE=1` disables stage sharing; neither is set by default. No Qualcomm/Turnip defaults change.
+
+Adapted from [obviouslyvoid’s shader-cache work](https://github.com/obviouslyvoid/obviouslydarwin/commit/f182d8bb9fb4026449cd43e4843bb80ba2e73d8d). The [fork’s cold/warm S25 FE comparison](https://github.com/obviouslyvoid/obviouslydarwin/commit/8ed74243d) measured 194 s vs 142 s to the first frame; that is not a OneiOS result or evidence of an FPS gain. The host regression verifies the reused fragment stage survives destroying one pipeline. For device validation, stage the rebuilt matching Radeon add-on, compare cold and warm boots at the same starting temperature, and check the cache-location line, first command buffer and first presented frame. No Samsung boot was run for this change.

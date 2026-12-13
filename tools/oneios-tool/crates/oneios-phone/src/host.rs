@@ -160,25 +160,39 @@ pub const TABLE: &[HostDevice] = &[
         socs: &["SM8850"],
         platforms: &["canoe"],
         config: &[
+            "width=1179",
+            "height=2556",
+            "scale=3",
+            "artwork-subtype=2556",
             "encoder=auto",
             "session-mode=takeover",
             "display-ack=send",
+            "cpu-pin=1",
+            "brightness-hold-off=1",
+            "memory-class=auto",
+            "ram-session-reserve=2048M",
+            "task-trim-idle=20",
+            "hw-backend-haptics=treble",
+            "hw-backend-fallback=1",
             "gpu-level=deadline",
             "s26-gpu-refresh-budget=1",
             "s26-gpu-blob-prep=1",
             "gpu-anim-hold-ms=1200",
             "cpu-ui-hold-ms=250",
             "sensors-hz=20",
-            "ram-session-reserve=2048M",
             "thermal-cap-uclamp-max=448",
-            "thermal-cap-dwell-ms=120000",
-            "hz=60",
-            "clocks-top=oneui",
-            "boot-args-add=oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-prox=1 oneios-baro=1",
+            "thermal-cap-dwell-ms=60000",
+            "hz=120",
+            "clocks-top=hardware",
+            "cell-iradio=1",
+            "boot-args-add=oneios-malloc-reclaim=backboardd,SpringBoard oneios-icons-generation=8 oneios-disable-jobs-add=com.apple.PerfPowerServices,com.apple.mediaanalysisd,com.apple.mediaanalysisd.service,com.apple.intelligenceflowd,com.apple.intelligenceplatformd,com.apple.biomed,com.apple.modelcatalogd,com.apple.analyticsd,com.apple.photoanalysisd,com.apple.suggestd,com.apple.siriknowledged,com.apple.spotlightknowledged,com.apple.spotlightknowledged.updater,com.apple.tipsd,com.apple.triald,com.apple.tailspind,com.apple.followupd,com.apple.gamed,com.apple.parsec-fbf oneios-airfair-deadline=1 oneios-gpu-role=1 oneios-screenrec=1 oneios-prewarm=1 oneios-prewarm-archive=1 oneios-audio-curve-db=60 oneios-prox=1 oneios-baro=1 oneios-fault-around=8",
         ],
         env: &[
             "ONEIOS_BRIGHT_MAX=2300",
             "ONEIOS_AUDIO_PROBE_PREFILL=1",
+            "ONEIOS_AUDIO_HOST_VOLUME=60%",
+            "ONEIOS_THERMAL_SOC_TRIPS=1",
+            "ONEIOS_THERMAL_SOC_SAMPLES=3",
             "ONEIOS_CPU_FAST_FIRST=1",
             "ONEIOS_CPU_PIN_CORE_CTL=1",
         ],
@@ -634,9 +648,22 @@ mod tests {
         assert!(line(&f).contains("oneios-fault-around=8"));
         assert!(line(&f).ends_with("thermal-cap-uclamp-max=320, thermal-cap-dwell-ms=120000, clocks-top=oneui, ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_THERMAL_SKIN=39,42,44,46,47, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1, ONEIOS_CPU_ALL_P=1"));
         let f = parse("ro.product.model=SM-S948B\nro.soc.model=SM8850\n");
-        assert!(line(&f).contains("defaults: encoder=auto, session-mode=takeover, display-ack=send"));
+        assert!(line(&f).contains(
+            "defaults: width=1179, height=2556, scale=3, artwork-subtype=2556, encoder=auto, session-mode=takeover, \
+             display-ack=send"
+        ));
+        assert!(line(&f).contains(
+            "cpu-pin=1, brightness-hold-off=1, memory-class=auto, ram-session-reserve=2048M, task-trim-idle=20, \
+             hw-backend-haptics=treble, hw-backend-fallback=1"
+        ));
+        assert!(line(&f).contains(
+            "s26-gpu-refresh-budget=1, s26-gpu-blob-prep=1, gpu-anim-hold-ms=1200, cpu-ui-hold-ms=250, \
+             sensors-hz=20, thermal-cap-uclamp-max=448, thermal-cap-dwell-ms=60000, hz=120, clocks-top=hardware, cell-iradio=1"
+        ));
+        assert!(line(&f).contains("oneios-fault-around=8") && !line(&f).contains("hz=60"));
         assert!(line(&f).ends_with(
-            "ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"
+            "ONEIOS_BRIGHT_MAX=2300, ONEIOS_AUDIO_PROBE_PREFILL=1, ONEIOS_AUDIO_HOST_VOLUME=60%, \
+             ONEIOS_THERMAL_SOC_TRIPS=1, ONEIOS_THERMAL_SOC_SAMPLES=3, ONEIOS_CPU_FAST_FIRST=1, ONEIOS_CPU_PIN_CORE_CTL=1"
         ));
         let f =
             parse("ro.product.model=SM-S911B\nro.product.device=dm1q\nro.board.platform=kalama\nro.soc.model=SM8550\n");

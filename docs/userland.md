@@ -234,7 +234,13 @@ below):
   - selector **21** (the recovered 552-byte in-place workhorse) scoped identity sign: a self-signed,
     per-device identity bound to a caller scope label — device root derived from the Data store's identity,
     so stable across boots and per phone; the `OFS1` blob is written at the frame's head, length by
-    reference (published in the registry as `OneiOSFairPlayDeviceId`/`OneiOSFairPlaySelfSigned`);
+    reference (published in the registry as `OneiOSFairPlayDeviceId`/`OneiOSFairPlaySelfSigned`). At exactly
+    fairplayd.H2's own 552 bytes the frame is Apple's multiplexed kernel RPC
+    (`[u32 arg0][u32 arg1][u32 arg2][20 header bytes][512-byte payload][u32 payloadLen@544][i32 status@548]`)
+    and `arg0` is the operation: the scoped identity sign (`2`) is answered **in place** at that layout — the
+    `OFS1` blob in the payload at offset 32, the consumed length at 544, a success status at 548, the
+    caller's 32 header bytes untouched and bound as the blob's request hash — while any other operation
+    still goes to the user-space handler (the SM-S948B session's `0xe00002d8` was this call unanswered);
   - selector **22** (recovered NULL-input/byref-out query) device identity: the self-signed `OFP1`
     certificate, 104 bytes;
   - selector **23** (recovered NULL-input/byref-out query) hardware info: the **NEW** operation the

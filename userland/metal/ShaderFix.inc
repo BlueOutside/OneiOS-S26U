@@ -28,8 +28,9 @@
 #include <sys/sysctl.h>
 
 __attribute__((constructor)) static void oneiosShaderFix() {
-    char args[1024] = {};
-    size_t size = sizeof(args) - 1;
+    // 4096: the hosted BOOT_LINE_LENGTH is 4096; a smaller buffer makes sysctlbyname answer ENOMEM (see ScreenRecord.inc).
+    char args[4096] = {};
+    size_t size = sizeof args;
     bool on = true;
     if (!sysctlbyname("kern.bootargs", args, &size, nullptr, 0)) {
         const char *word = strstr(args, "oneios-m2v-shader-fix=");

@@ -45,6 +45,16 @@
 ///    its high byte). A tile session's SPS is always cropped to the tile size (the host may code it larger than asked,
 ///    to its encoder's smallest). oneios_codec_pictures[] counts the pictures copied: 8-bit, 10-bit as P010, 10-bit as
 ///    8-bit (OneiOSCodec.c's counters line).
+/// 6. The encoder's supported properties (2026-12-12). `esup`'s `,sup` dictionary held one entry,
+///    UsingHardwareAcceleratedVideoEncoder, on the reasoning that VideoToolbox answers a missing property itself. That
+///    holds for a session's `ecop`/`eset` and not for AVAssetWriterInput, which refuses every compression setting the
+///    encoder does not list: replayd's screen-recording writer threw before its first frame ("*** -[AVAssetWriterInput
+///    initWithMediaType:outputSettings:sourceFormatHint:] Compression property MaxKeyFrameInterval is not supported for
+///    video codec type hvc1 ***", then abort(); no .ips, "Skipping crash reporter extension for restrictive sandbox
+///    profile: replayd"). `esup` now also lists the eight compression properties that writer validates, each
+///    {PropertyType, ReadWriteStatus} and read-write; `eset`/`emul`/`epfr` already answer 0 for every key, so nothing
+///    else changes and `dsup` keeps the single entry. The reply's buffer grows 384 -> 1024 bytes: `Plist::write`
+///    refuses the whole tree when it does not fit, and `sendToGuest` then sends no reply at all.
 pub const CODEC_HOST: &[(&str, &str)] = &[
     ("    memcpy(out + at, s->sps + 3, 12); at += 12;   // profile space/tier/idc, compatibility flags, constraint flags, level\n",
      concat!("    // OneiOS (kernel gen codec): the twelve bytes without the stream's emulation prevention bytes (00 00 03 -> 00 00),\n",
@@ -460,4 +470,70 @@ int queueEncodeTile(Session *s, const uint8_t *m, uint32_t n, const uint32_t *su
 "#),
     ("    case cc(\"ecfr\"):\n        if (s && s->workerRunning) {\n            IOLockLock(s->lock);\n            s->finishWanted = true;\n",
      "    case cc(\"ecfr\"): case cc(\"ecti\"):   // OneiOS: ecti, a tile session's, answered as ecfr\n        if (s && s->workerRunning) {\n            IOLockLock(s->lock);\n            s->finishType = h.type;\n            s->finishWanted = true;\n"),
+    (r#"// dsup/esup: the properties the codec has, by name, each {PropertyType, ReadWriteStatus} (as macOS's host lists its
+// hardware codecs'). VideoToolbox answers a property missing here itself (kVTPropertyNotSupportedErr) and sends no dcop/ecop
+// or dset/eset for it: only that the codec runs on hardware, which dcop/ecop answer, is listed.
+void supportedProperties(Client *c, const Header &h) {
+    Plist *p = new Plist();
+    uint8_t buffer[384];
+    if (!p) return;
+    const int typeKeys[2] = {p->string("PropertyType"), p->string("ReadWriteStatus")};
+    const int typeValues[2] = {p->string("Boolean"), p->string("ReadOnly")};
+    const int names[1] = {p->string(h.type == cc("dsup") ? "UsingHardwareAcceleratedVideoDecoder" : "UsingHardwareAcceleratedVideoEncoder")};
+    const int values[1] = {p->dict(typeKeys, typeValues, 2)};
+    const int supported = p->dict(names, values, 1);
+    Writer w(buffer, sizeof buffer);
+    w.header(h.type, FlagReply, h.uuid, h.request);
+    w.s32(cc(",err"), 0);
+    w.plist(cc(",sup"), *p, supported);
+    sendToGuest(c, w, buffer);
+    delete p;
+}
+"#,
+     r#"// dsup/esup: the properties the codec has, by name, each {PropertyType, ReadWriteStatus} (as macOS's host lists its
+// hardware codecs'). VideoToolbox answers a property missing here itself (kVTPropertyNotSupportedErr) and sends no dset
+// for it. An encoder's list also holds every compression property AVAssetWriterInput validates, because the writer
+// refuses a setting its encoder does not list (replayd, 2026-12-12: "Compression property MaxKeyFrameInterval is not
+// supported for video codec type hvc1", then abort()). The decoder keeps the one entry.
+void supportedProperties(Client *c, const Header &h) {
+    Plist *p = new Plist();
+    uint8_t buffer[1024];   // the encoder's plist is ~420 bytes: Plist::write refuses the whole tree when it does not fit
+    if (!p) return;
+    const int typeKeys[2] = {p->string("PropertyType"), p->string("ReadWriteStatus")};
+    const int typeStrings[4] = {p->string("Boolean"), p->string("Number"), p->string("Enum"), p->string("Array")};
+    const int readOnly = p->string("ReadOnly"), readWrite = p->string("ReadWrite");
+    // The compression properties a hardware H.264/HEVC encoder has: the name, and the PropertyType as typeStrings' index.
+    static const struct { const char *name; int type; } compression[] = {
+        {"AverageBitRate", 1},
+        {"MaxKeyFrameInterval", 1},
+        {"MaxKeyFrameIntervalDuration", 1},
+        {"ExpectedFrameRate", 1},
+        {"ProfileLevel", 2},
+        {"AllowFrameReordering", 0},
+        {"RealTime", 0},
+        {"DataRateLimits", 3},
+    };
+    const unsigned listed = sizeof compression / sizeof *compression;
+    int names[9], values[9];
+    unsigned count = 0;
+    const int hardware[2] = {typeStrings[0], readOnly};
+    names[count] = p->string(h.type == cc("dsup") ? "UsingHardwareAcceleratedVideoDecoder" : "UsingHardwareAcceleratedVideoEncoder");
+    values[count++] = p->dict(typeKeys, hardware, 2);
+    if (h.type == cc("esup")) {
+        for (unsigned i = 0; i < listed; ++i) {
+            const int type[2] = {typeStrings[compression[i].type], readWrite};
+            names[count] = p->string(compression[i].name);
+            values[count++] = p->dict(typeKeys, type, 2);
+        }
+    }
+    const int supported = p->dict(names, values, count);
+    Writer w(buffer, sizeof buffer);
+    w.header(h.type, FlagReply, h.uuid, h.request);
+    w.s32(cc(",err"), 0);
+    w.plist(cc(",sup"), *p, supported);
+    trace("properties: %u entries, %u bytes%s", count, w.size(), w.ok() ? "" : " (over the buffer)");
+    sendToGuest(c, w, buffer);
+    delete p;
+}
+"#),
 ];

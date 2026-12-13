@@ -36,15 +36,54 @@ with SUID discovery but is interpreted only on the streaming sensor socket. See
 [Android's CHRE SEE decoder](https://android.googlesource.com/platform/system/chre/+/d020c8b148343e39140397e5a38e1431307fadd2/platform/slpi/see/see_helper.cc)
 for the physical-rate status behavior.
 
-With coalescing selected by the host, one latest motion frame is kept for the guest.
-The first frame after display wake is offered without an extra cadence delay; later
-attempts are spaced by the configured `sensors-hz` period, including attempts that
-find a full ring. Superseded samples do not touch the guest. The pending frame
-expires after two periods and is cleared on display-off; SSC event timestamps are
-used to reject older accelerometer observations, not as the host's clock. ALS,
-barometer and proximity callbacks stay event-driven. This changes guest delivery
-pressure, not the hub's actual interrupt/wakeup rate: the existing SSC wake-up
-mode and wire requests are preserved until on-device batching is validated.
+One latest motion frame is kept for the guest, on every phone (2026-12-11). The first
+frame after display wake is offered without an extra cadence delay; later attempts are
+spaced by the configured `sensors-hz` period, including attempts that find a full ring.
+Superseded samples do not touch the guest. The pending frame expires after two periods
+and is cleared on display-off; SSC event timestamps are used to reject older
+accelerometer observations, not as the host's clock. ALS, barometer and proximity
+callbacks stay event-driven. This changes guest delivery pressure, not the hub's actual
+interrupt/wakeup rate: the existing SSC wake-up mode and wire requests are preserved
+until on-device batching is validated. `s24-motion-coalesce=` and `motion-coalesce=` no
+longer turn the cadence off (it is what the S26 Ultra's first session exposed, below);
+both keys stay so that a session config naming them keeps parsing, and neither restores
+one offer per hub sample.
+
+### The S26 Ultra's 240 Hz (2026-12-11, runtime 0.1.80, SM-S948B, iOS 27.2.1 24B156)
+
+A hosted session asked SEE for 30 Hz on both motion sensors (`pick_rate` answered 30.0 Hz;
+the hub advertises 1..479.85 Hz) and SSC reported **240.0 Hz physical**: 13757 samples of each in
+60 s (229 a second) and 12611 of 13757 guest frames refused, because the worker then offered one
+frame per hub sample.
+
+Why, from the phone (read-only `adb`, One UI alive, no OneiOS running):
+
+- `dumpsys sensorservice`, Previous Registrations, 21:56:33:
+  `0x0000000b pid=18599 uid= 1000 samplingPeriod= 2084us batchingPeriod= 0us ... (lsm6dsv_0
+  Accelerometer Non-wakeup, com.samsung.android.gesture.MotionRecognitionSensorChecker$SensorStuckAurorAcc)`
+  and the same for `0x00000029` (the gyroscope). Samsung's stuck-sensor watchdog asks a
+  `system_server` client for the hardware **maximum** (2084 us = 479.85 Hz).
+- `logcat -b all -d -s sensors-hal` at 21:56:34.753: `set_config:60, sample_period_ns is adjusted
+  to 2084000` then `batch:383, android.sensor.gyroscope/41, period=2084000, max_latency=0 request
+  completed`: the vendor HAL passes that period to SSC (its own `send_sensor_config_request:588,
+  resampler is used, set resampler config` line is the per-client rate conversion it does itself).
+- The hardware ODR is the max across clients, so the LSM6DSV ran at 240 Hz and *stayed* there: at
+  21:57:01, with the watchdog gone and the framework's own clients at 100 and 50 Hz
+  (`lsm6dsv_0 Accelerometer: sampling_period(ms) = {200.0(disabled), 10.0, 20.0}`), the framework's
+  events were `ts=770117.039856819` … `770117.048575048`, 8.718 ms apart, i.e. **every second sample
+  of a ~229 Hz stream, not its own 10 ms**. The vendor HAL decimates (its "resampler"); SEE does not.
+- So a plain SSC client receives every sample of the shared ODR whatever `sample_rate` it sends: the
+  magnetometer, whose only client in that session was ours, was honoured exactly (20 Hz asked, 20.0 Hz
+  physical, 1200 samples in 60 s), which rules out our 513 payload and `pick_rate` being at fault.
+- The vendor config `/vendor/etc/sensors/config/kaanapali_lsm6dsv_0_0.json` also carries an SFLP block
+  with `"odr": "240"` (and `.sec_accel` with `"min_odr": "480"`): ST's embedded fusion wants 240 Hz on
+  both axes, which is the other candidate for a floor above our request [U: which of the two sets the
+  240 while a session runs; a takeover session with `system_server` and the vendor HAL's clients gone
+  would say — `sensors: 60 s: ... (hub rates ...) / N Hz physical`].
+
+The lesson is not ours to fix on the hub's side: in hosted mode the ODR is not the bridge's to set.
+What is ours is what the worker does with the samples, and that was 229 guest offers a second to a
+guest built for 50. Hence the cadence on every phone.
 
 ## Files
 
@@ -54,7 +93,7 @@ mode and wire requests are preserved until on-device batching is validated.
 | `sns.rs` | the SEE client protocol: QMI framing (7-byte header, TLVs), `SNS_CLIENT_REQ` (0x20), reports (0x21, jumbo 0x22); SUID lookup (512/768), attributes (1/128), stream config (513), on-change (514), disable (10), samples (1025), proximity events (`SNS_PROXIMITY_MSGID_SNS_PROXIMITY_EVENT`, 769), errors (130, `error_name`), and `pick_rate` |
 | `qrtr.rs` | Linux's QRTR datagram socket: the name server's lookup (`NEW_LOOKUP` to the control port, `NEW_SERVER` answers, an empty one at the end), `sendto`/`recvfrom`, `poll` |
 | `mod.rs` | the hub: [`Hub::open`] (service 400, SUID + attributes for accel, gyro, mag, front light, pressure, proximity), [`Hub::start`] / [`Hub::start_with`] (`Listeners` with barometer & proximity callbacks), [`display`] (pause while iOS's display is off, re-send cached light/barometer/proximity on wake), the 60 s line; guest unit conversions (`pascals`, `kpa_fixed16`, `proximity_near_from_distance`) |
-| `tests.rs` | host tests (8 tests including barometer, proximity 769 + 1025 fallback, `pick_rate`, and `error_name`) |
+| `tests.rs` | host tests (16 tests: barometer, proximity 769 + 1025 fallback, `pick_rate`, `error_name`, and the guest cadence every phone gets: one offer per period on a 240 Hz hub and the rate tokens of the 60 s line) |
 | `../tools/sensorctl.rs` | `sensorctl qrtr [--sensors]` (read only, probes 9 types including `rgb`) and `sensorctl stream [--seconds N] [--hz N]` (streams motion, light, barometer, and proximity) |
 
 Ported from [DenialOfGravity/ios-redfin](https://github.com/DenialOfGravity/ios-redfin) 23019ab4 `phone/sensors/`
@@ -151,12 +190,19 @@ device's (`DroidVMMotionHid.inc`: 256 per g, 16 per deg/s); the magnetometer's a
   the guest's motion device`, or `sensors: motion: not given to the guest: KERNEL has com.apple.driver.AppleSPU, whose
   AppleSPUHIDDevice would clash with the kernel's (v0.1.29's panic); prelink it again. The light sensor only` (a collection
   prelinked before 2026-11-25's roots: `docs/hardware.md` 7i, "Motion").
-- `sensors: light N: SUID "name" (vendor) ...: used`: each light sensor the hub has.
+- `sensors: light N: SUID "name" (vendor) ...: used`: each light sensor the hub has. The hub pads some strings (name,
+  vendor, data type) with NULs C style (`"STK33F11 Light\0"`); `sns::c_text` cuts them at the first NUL. Until 2026-12-12
+  the NULs reached `xnuhost.log` (14 per session on the S24 Ultra), and the tracker's redaction then refused the whole
+  log as binary.
 - `sensors: streaming: accelerometer, gyroscope, magnetometer, light (paused while iOS's display is off)`.
 - `sensors: paused: iOS's display is off, every stream stopped on the hub` / `sensors: resumed: ...`.
-- Every 60 s: `sensors: 60 s: accelerometer N, gyroscope N, magnetometer N samples; N motion frames to the guest, N
-  dropped (the guest had no buffers); light N readings, last N.NNN lux; paused N s` (no line for a minute that was all
-  paused and quiet).
+- Every 60 s: `sensors: 60 s: accelerometer N, gyroscope N, magnetometer N samples; N motion frames to the guest at
+  most H Hz, N dropped (the guest had no buffers); light N readings, last N.NNN lux (N floats); paused N s; N
+  coalesced motion frames; accelerometer R Hz requested (hub rates a, b, c, ...) / P Hz physical; ...` (no line for a
+  minute that was all paused and quiet). The rates in brackets are the hub's advertised list (six, then the count, or
+  `hub rates: none` when the attribute request failed) and the last two numbers are what the hub says it runs at: 30
+  asked, 240 physical, on the S26 Ultra. `(N floats)` only for a light stream of more than one, so a CCT sensor reads
+  differently from a dark lux sensor.
 - `brightness: light sensor on: the sensor hub's ambient_light (SSC, on change; N light sensor(s) there) (the evdev
   sensor is not opened)`.
 
@@ -177,10 +223,11 @@ takes the hub` and `ok`; a closed one `qrtr: socket(AF_QIPCRTR): ...` or `qrtr: 
 
 ```sh
 cd runtime
-cargo test -p onebridges sensors::      # 8 tests: protobuf coder, redfin byte vectors, responses/lookups/attributes/
+cargo test -p onebridges sensors::      # 16 tests: protobuf coder, redfin byte vectors, responses/lookups/attributes/
                                         # samples/errors, QRTR control packets, guest units, front light selection,
                                         # barometer + proximity (769 & 1025 fallback) + pick_rate + error_name,
-                                        # listener fan-out and 60 s stats line
+                                        # listener fan-out, 60 s stats line and its rate tokens, guest cadence
+                                        # (one offer per period on a 240 Hz hub)
 cargo test -p onebridges brightness::external_light   # the hub's light through the brightness bridge
 cargo test -p xnuhost motion            # the guest's motion device: its frames, the drop when the guest is behind
 ```

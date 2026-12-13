@@ -21,9 +21,14 @@
 //   - selectors 0-5       the open/init handshake (like libaks's): succeed with no outputs, so the client
 //                         does not drop and reopen the connection on every call while the ABI is unknown
 //                         (exactly as before);
-//   - selector 21         scoped identity sign (the recovered 552-byte in-place workhorse shape): the input
-//                         frame [mode][scope-len][scope][request] parsed from the shared buffer, the 140-byte
-//                         'OFS1' scoped-identity blob written at its head, out-length byref;
+//   - selector 21         scoped identity sign (the recovered 552-byte in-place workhorse shape). At exactly
+//                         552 bytes the caller is fairplayd.H2 staging Apple's multiplexed kernel RPC frame,
+//                         whose arg0 is the operation: the scoped identity sign (2) is answered IN PLACE at
+//                         that frame's layout — the 140-byte 'OFS1' scoped-identity blob in the payload
+//                         (offset 32), the consumed length at 544 and a success status at 548, the caller's 32
+//                         header bytes untouched and bound as the blob's request hash — and any other
+//                         operation is relayed to the user-space handler. Shorter frames are the OneiOS shape
+//                         [mode][scope-len][scope][request], answered with the blob at the frame's head;
 //   - selector 22         device identity (the recovered NULL-input/byref-out status-query shape): the
 //                         104-byte 'OFP1' self-signed per-device certificate, out-length byref;
 //   - selector 23         hardware info (the same recovered NULL-input/byref-out shape; the operation is NEW —
@@ -200,6 +205,25 @@ constexpr uint32_t kProvisioningHead  = 12 + 20;                          // arg
 constexpr uint32_t kProvisioningHdr   = kProvisioningHead + 4 + 4;         // + payloadLen + status
 constexpr uint32_t kProvisioningPayload = kProvisioningFrame - kProvisioningHdr;   // 104, the 'OFP1' size
 static_assert(kProvisioningPayload == kIdentitySize, "the provisioning payload holds exactly the 'OFP1' certificate");
+
+// The SAME frame at the recovered 552-byte selector-21 size, which is what fairplayd.H2 stages on a live boot
+// (in=552 out=552, head 02 00 00 00): [u32 arg0][u32 arg1][u32 arg2][u8 hdr[20]][u8 payload[512]]
+// [u32 payloadLen@544][i32 status@548]. arg0 is the frame's operation, and 2 is the scoped identity sign this
+// selector is; that operation is answered IN PLACE at the frame's own layout — the 140-byte 'OFS1' blob in the
+// payload, the consumed length and a success status at the tail — with the caller's own 32 header bytes bound
+// as the blob's request hash, so the signature covers that frame and no other. It is selector 100's discipline
+// one payload size up, and the answer a software identity can honestly give. Any other operation (a content-key
+// or license exchange) needs Apple's per-device key material, belongs to no software identity, and still goes
+// to the user-space handler: nothing Apple-side is answered here, and no Apple signature is invented.
+constexpr uint32_t kScopedRpcOp        = 2;        // arg0 of the reported frame: the scoped identity sign
+constexpr uint32_t kScopedRpcHead      = 12 + 20;  // arg0..arg2 + the 20 header bytes (as selector 100)
+constexpr uint32_t kScopedRpcHdr       = kScopedRpcHead + 4 + 4;
+constexpr uint32_t kScopedRpcPayload   = kScopedWireFrame - kScopedRpcHdr;   // 512
+static_assert(kScopedRpcHead == kProvisioningHead, "both frames lead with three words and 20 header bytes");
+static_assert(kScopedRpcPayload == 512, "the 552-byte frame's payload is 512 bytes");
+static_assert(kScopedRpcPayload >= kScopedSize, "the payload holds the 'OFS1' blob");
+constexpr uint32_t kScopedRpcMode      = 1;        // full: the blob binds the frame's own header bytes
+constexpr char     kScopedRpcScope[]   = "oneios.fairplay.rpc.identity.sign";   // OUR label, not an Apple bag
 
 // The hardware-info record (selector 23; the operation ABI-applemediaservices.md evidences: a 24-byte
 // kind-tagged struct, `AMSFairPlayGetHardwareInfo` validating kind ∈ 1..20 and refusing to initialize the
@@ -527,6 +551,23 @@ bool verifyScopedBlob(const ScopedBlob *b)
     return ok;
 }
 
+// Answer ONE recovered 552-byte selector-21 frame in place: the 'OFS1' blob in the payload, then the consumed
+// payload length and a success status in the two tail words. `blob` returns the signature it wrote. A pure fill
+// over the caller's own frame and this service's identity — no table is indexed, nothing outside the frame is
+// dereferenced — so the start self-test can sweep it and the call path stays one call. The blob's request hash
+// is the SHA-256 of the caller's 32 header bytes (the three leading words and the 20 header bytes), which are
+// left exactly as staged: a blob filled for one frame never verifies against another frame's header.
+void fillScopedRpcFrame(uint8_t frame[kScopedWireFrame], ScopedBlob *blob)
+{
+    signScopedBlob(blob, kScopedRpcMode, (const uint8_t *)kScopedRpcScope, sizeof kScopedRpcScope - 1,
+                   frame, kScopedRpcHead, gDevice);
+    memcpy(frame + kScopedRpcHead, blob, kScopedSize);
+    const uint32_t payloadLen = kScopedSize;
+    const int32_t status = (int32_t)kIOReturnSuccess;
+    memcpy(frame + kScopedWireFrame - 8, &payloadLen, 4);
+    memcpy(frame + kScopedWireFrame - 4, &status, 4);
+}
+
 // Fill the 'OHW1' record for a kind ALREADY bounds-checked by the caller (1..20). A pure fill from the
 // service's own state: no table is indexed, nothing is dereferenced — the self-test sweeps all 20 kinds.
 void fillHwInfoKind(uint32_t kind, bool modelPresent, HwInfoBlob *out)
@@ -635,6 +676,40 @@ bool selfTest()
     signScopedBlob(&sba, 0, (const uint8_t *)"a", 1, nullptr, 0, gDevice);
     signScopedBlob(&sbb, 0, (const uint8_t *)"b", 1, nullptr, 0, gDevice);
     if (!memcmp(sba.scopeHash, sbb.scopeHash, 32)) return false;   // different scopes must bind different hashes
+
+    // The recovered 552-byte frame (selector 21 at fairplayd.H2's own size, head 02 00 00 00): the answer is
+    // written in place at the frame's layout — a success status and the consumed length in the two tail words,
+    // the 'OFS1' blob in the payload — the caller's 32 header bytes come back untouched, the blob verifies,
+    // and a blob filled for another frame's header does not (the caller's request is bound, not skipped).
+    uint8_t frame[kScopedWireFrame];
+    uint8_t frame2[kScopedWireFrame];
+    memset(frame, 0, sizeof frame);
+    memset(frame2, 0, sizeof frame2);
+    const uint32_t rpcOp = kScopedRpcOp;
+    memcpy(frame, &rpcOp, 4);
+    static const uint8_t rpcMagic[4] = {0x5e, 0x51, 0x71, 0xe3};   // the live boot's arg1
+    memcpy(frame + 4, rpcMagic, sizeof rpcMagic);
+    for (uint32_t i = kScopedRpcHead; i < kScopedWireFrame; ++i) frame[i] = (uint8_t)(i * 7u);   // staged payload
+    uint8_t header[kScopedRpcHead];
+    memcpy(header, frame, sizeof header);
+    ScopedBlob rpcBlob;
+    fillScopedRpcFrame(frame, &rpcBlob);
+    uint32_t gotLen = 0;
+    int32_t gotStatus = -1;
+    memcpy(&gotLen, frame + kScopedWireFrame - 8, 4);
+    memcpy(&gotStatus, frame + kScopedWireFrame - 4, 4);
+    if (gotLen != kScopedSize || gotStatus != (int32_t)kIOReturnSuccess) return false;
+    if (memcmp(header, frame, sizeof header)) return false;                    // the caller's header is untouched
+    if (memcmp(frame + kScopedRpcHead, &rpcBlob, kScopedSize)) return false;   // the blob IS the payload
+    ScopedBlob readBack;
+    memcpy(&readBack, frame + kScopedRpcHead, sizeof readBack);
+    if (!verifyScopedBlob(&readBack)) return false;
+    memcpy(frame2, header, sizeof header);
+    frame2[kScopedRpcHead - 1] ^= 1;                                           // another frame, one header byte apart
+    memset(frame2 + kScopedRpcHead, 0, kScopedWireFrame - kScopedRpcHead);
+    ScopedBlob rpcBlob2;
+    fillScopedRpcFrame(frame2, &rpcBlob2);
+    if (!memcmp(rpcBlob.requestHash, rpcBlob2.requestHash, 32)) return false;   // the request is bound per frame
 
     // The hardware-info record (selector 23): every kind in the AMS-valid band 1..20 fills a well-formed
     // 24-byte record (right magic, right kind echoed, reserved zero), the root record carries the device-type
@@ -872,17 +947,20 @@ IOReturn fairplayProvision(IOExternalMethodArguments *args)
     return rc;
 }
 
-// Selector 21 (the recovered 552-byte in-place workhorse shape), scoped identity sign:
+// Selector 21 (the recovered 552-byte in-place workhorse shape), scoped identity sign, two shapes:
 // - OneiOS software callers send [mode <= 1][scope-len <= 64][scope][request...] and receive the 140-byte
-//   self-signed 'OFS1' ScopedBlob (verified by selector 8).
+//   self-signed 'OFS1' ScopedBlob at the frame's head (verified by selector 8);
 // - Real Apple fairplayd.H2 (24B156 kernelcache com_apple_driver_FairPlayIOKitUserClient sel 21, S24 Ultra
-//   boot12) sends a 552-byte (0x228) multiplexed FairPlay kernel RPC frame:
+//   boots 12 and the SM-S948B session) sends a 552-byte (0x228) multiplexed FairPlay kernel RPC frame:
 //     [u32 arg0][u32 arg1][u32 arg2][u8 hdr[20]][u8 payload[512]][u32 payloadLen@544 <= 512][i32 status@548]
-//   which dispatches into Apple's obfuscated FairPlay kernel crypto/keybag engine (slot 175). Because that
-//   engine requires Apple's per-device SEP/hardware keys, non-OneiOS 552-byte frames stay honestly refused
-//   with kFairPlayUnsupported (0xe00002c7) — zero DRM bypass, never faking Apple hardware crypto.
+//   which the real kext dispatches into Apple's obfuscated FairPlay kernel crypto/keybag engine (slot 175).
+//   arg0 is the operation, and the scoped identity sign (2, the head a live boot stages) IS answerable by a
+//   software identity: it is answered in place at the frame's layout (fairplayScopedRpc below), the same
+//   discipline selector 100 answers at 144 bytes. Every other operation needs Apple's per-device
+//   SEP/hardware keys and is relayed to user space (owner, 2026-12-10) — zero DRM bypass here, never faking
+//   Apple hardware crypto, and never kIOReturnNotReady for the operation a boot reported.
 //   (Similarly, selector 40 from fairplaydeviceidentityd is a 32-byte user-buffer IOMemoryDescriptor crypto
-//   RPC and stays refused with 0xe00002c7, now deduplicated once per boot under kMaxSelector = 48.)
+//   RPC: relayed since 2026-12-10, logged once per boot under kMaxSelector = 48.)
 // ---- The user-space relay (owner, 2026-12-10) ---------------------------------------------------------------
 // A call this bridge does not implement in software is handed to a registered user-space handler (the FairPlay
 // companion in fairplayd.H2, tools/sapd/fairplay_serve.c, which can use sapd, CoreADI or whatever the request
@@ -1062,6 +1140,30 @@ IOReturn fairplayRelayAnswer(IOExternalMethodArguments *args)
 
 // ---- end of the relay's caller side; the handler's user client is declared with the other user clients ----
 
+// Selector 21 at fairplayd.H2's own size: the recovered 552-byte multiplexed frame. arg0 is the operation;
+// the scoped identity sign (2, the operation a live boot stages: head 02 00 00 00) is answered in place with
+// the 'OFS1' blob in the payload and the consumed length plus a success status at the tail. Every other
+// operation is not something a software identity can answer and goes to the user-space handler, exactly as
+// before (owner, 2026-12-10). The caller's header is never rewritten, and a buffer too small to carry the
+// frame back answers kIOReturnNoSpace — never 0xE00002BD, the reopen trigger.
+IOReturn fairplayScopedRpc(IOExternalMethodArguments *args, const uint8_t *in, size_t len)
+{
+    uint32_t op = 0;
+    memcpy(&op, in, 4);
+    if (op != kScopedRpcOp) return fairplayRelay(args, kSelScopedSign);
+    const IOByteCount outCap = outputCapacity(args);
+    if (outCap < (IOByteCount)len) return kIOReturnNoSpace;      // in place: the whole frame comes back
+    uint8_t frame[kScopedWireFrame];
+    memcpy(frame, in, len);
+    ScopedBlob blob;
+    fillScopedRpcFrame(frame, &blob);
+    IOReturn rc = writeOutput(args, frame, len);
+    if (rc == kIOReturnSuccess) __atomic_add_fetch(&oneios_fairplay_scoped, 1, __ATOMIC_RELAXED);
+    memset(&blob, 0, sizeof blob);
+    memset(frame, 0, sizeof frame);
+    return rc;
+}
+
 IOReturn fairplayScopedSign(IOExternalMethodArguments *args)
 {
     if (oneios_fairplay_stage != 3) return kFairPlayUnsupported;
@@ -1069,8 +1171,17 @@ IOReturn fairplayScopedSign(IOExternalMethodArguments *args)
     size_t len = 0;
     IOReturn rc = readInput(args, in, sizeof in, &len);
     if (rc != kIOReturnSuccess) { memset(in, 0, sizeof in); return rc; }
+    // At exactly the recovered frame size the caller is staging Apple's multiplexed RPC (six fairplayd.H2
+    // sites spill 0x228, and the live call is in=552 out=552) — never our own short [mode][scope][request]
+    // shape — so the size alone settles which frame this is and no mode byte has to guess. Its operation
+    // (arg0) decides the answer: the scoped identity sign is answered, anything else is relayed.
+    if (len == (size_t)kScopedWireFrame) {
+        rc = fairplayScopedRpc(args, in, len);
+        memset(in, 0, sizeof in);
+        return rc;
+    }
     // The OneiOS shape: [mode <= 1][scope-len <= 64][scope][request...]. Anything else is a real Apple frame
-    // (fairplayd.H2's 552-byte multiplexed RPC) and is handed to the user-space handler (owner, 2026-12-10).
+    // (fairplayd.H2's multiplexed RPC at another size) and is handed to the user-space handler.
     bool scoped = len >= 1 && in[0] <= kScopedMaxMode;
     if (scoped && len >= 2) {
         const size_t want = in[1];
@@ -1406,6 +1517,10 @@ static void publishFairPlayProperties(IOService *service, const char *idHex)
     service->setProperty("OneiOSFairPlayDeviceType", kOneiOSDeviceType);
     service->setProperty("OneiOSFairPlayProvisioningSelector", kSelProvisioning);
     service->setProperty("OneiOSFairPlayProvisioningFrame", kProvisioningFrame);
+    // The 552-byte selector-21 frame's answered operation and its size, so a boot's registry says which
+    // multiplexed RPC operation this software identity answers in place (the rest is relayed).
+    service->setProperty("OneiOSFairPlayScopedRpcOp", kScopedRpcOp);
+    service->setProperty("OneiOSFairPlayScopedRpcFrame", kScopedWireFrame);
     OSArray *ucs = OSArray::withCapacity(3);
     bool ucsOk = ucs != nullptr;
     for (unsigned i = 0; ucsOk && i < 3; ++i) {
@@ -1501,11 +1616,13 @@ void oneios_fairplay_start(void)
     OSSafeReleaseNULL(avp);
 
     IOLog("oneios-fairplay: FairPlayIOKit started in software (classes com_apple_driver_FairPlayIOKit%s, "
-          "device root %s): selector 21 scoped identity sign (552-byte in-place frame), 22 device identity, "
+          "device root %s): selector 21 scoped identity sign (the 552-byte in-place frame answered in place, "
+          "the identity in its payload; any other operation relayed), 22 device identity, "
           "23 hardware info (24-byte kind-tagged, kinds 1..20 ours), 26 device type (16-byte frame), "
           "100 provisioning (adid's 144-byte frame, the identity in its payload) — "
           "recovered wire shapes, semantic assignment ours [U]; 7 keyseed, 8 verify identity (OneiOS numbers "
-          "kept, uncontradicted); every other selector is a logged refusal. Not a security boundary.\n",
+          "kept, uncontradicted); every other selector is relayed to the user-space handler, logged. "
+          "Not a security boundary.\n",
           avpStarted ? " + AvpFairPlayDriver" : "",
           gDevice.storeKeyed ? "derived from the Data store's identity" : "constant fallback (no oneios,volume-uuid and oneios,sha256 on /arm-io/data-store or a data-role service)");
 }

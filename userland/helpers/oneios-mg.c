@@ -21,6 +21,18 @@
 
 static CFTypeRef (*copy_answer)(CFStringRef);
 
+// The same line to the bridge's log device. A service started by oneios-init has no console and no stderr that
+// reaches the host, so without this a helper's answers are invisible: the lines other helpers show in the host log
+// (`ONEIOS BB:`, `oneios-audio-tunings:`) are written to this device. A write failure is not an error for the tool.
+static void mirror(const char *text) {
+  FILE *device = fopen("/dev/oneios-oslog", "a");
+  if (!device) return;
+  fputs(text, device);
+  fputc('\n', device);
+  fclose(device);
+}
+
+
 static const char *const defaults[] = {
   "ProductType", "HWModelStr", "DeviceClass", "DeviceClassNumber", "ProductName", "ProductVersion", "BuildVersion",
   "main-screen-width", "main-screen-height", "main-screen-scale", "main-screen-pitch", "ArtworkDeviceSubType",
@@ -79,8 +91,15 @@ int main(int argc, char **argv) {
   char have[256];
   const char *const *keys = argc > 1 ? (const char *const *)(argv + 1) : defaults;
   for (int i = 0; keys[i]; i++) {
-    if (answer(keys[i], have, sizeof have)) printf("%s=%s\n", keys[i], have);
-    else printf("%s: no answer\n", keys[i]);
+    char line[256];
+    if (answer(keys[i], have, sizeof have)) {
+      printf("%s=%s\n", keys[i], have);
+      snprintf(line, sizeof line, "ONEIOS-MG %s=%s", keys[i], have);
+    } else {
+      printf("%s: no answer\n", keys[i]);
+      snprintf(line, sizeof line, "ONEIOS-MG %s: no answer", keys[i]);
+    }
+    mirror(line);
   }
   return 0;
 }

@@ -63,13 +63,22 @@ shapes:**
   - **Selector 21 `(in=552 out=552)`**: Apple's multiplexed FairPlay kernel RPC frame
     `[u32 arg0][u32 arg1][u32 arg2][u8 hdr[20]][u8 payload[512]][u32 payloadLen@544 <= 512][i32 status@548]`
     dispatched into Apple's obfuscated FairPlay kernel engine (requiring Apple SEP/hardware keys). Since
-    2026-12-10 (owner) such a frame is **relayed to user space**, not refused: the bridge queues it for the
-    registered handler (the FairPlay companion, `tools/sapd/fairplay_serve.c`) and returns the handler's answer,
-    while OneiOS's `[mode <= 1]` scoped-identity sign stays intact. Before that it was refused with
-    `0xe00002c7`, which made `fairplayd.H2` exit. A boot of PR #217 showed what the frame is: `selector 21
-    refused: mode byte above 1 (not a OneiOS [mode][scope] frame) (len=552 in[0]=2 in[1]=0 head=00000002
-    5e5171e3)`. The kernel logs each relayed call a bounded number of times (`oneios-fairplay: relay queued |
-    answered | no answer | not answered by the handler: selector N (id I, B bytes) from NAME`).
+    2026-12-10 (owner) a frame this bridge cannot answer in software is **relayed to user space**, not refused:
+    the bridge queues it for the registered handler (the FairPlay companion, `tools/sapd/fairplay_serve.c`)
+    and returns the handler's answer, while OneiOS's `[mode <= 1]` scoped-identity sign stays intact. Before
+    that it was refused with `0xe00002c7`, which made `fairplayd.H2` exit. A boot of PR #217 showed what the
+    frame is: `selector 21 refused: mode byte above 1 (not a OneiOS [mode][scope] frame) (len=552 in[0]=2
+    in[1]=0 head=00000002 5e5171e3)`. The kernel logs each relayed call a bounded number of times
+    (`oneios-fairplay: relay queued | answered | no answer | not answered by the handler: selector N (id I, B
+    bytes) from NAME`).
+    **2026-12-1x, the SM-S948B session (iOS 27.2.1):** `selector 21 (scoped identity sign) from fairplayd.H2
+    (in=552 out=552): 0xe00002d8` — the frame was relayed, the companion had no handler for the shape yet, and
+    `kIOReturnNotReady` came back to a call that gates Apple ID sign-in, the App Store and device pairing.
+    **Fixed:** at that exact size the frame is classified by its size (not by the OneiOS mode byte) and its
+    operation word `arg0` is read: `2` — the scoped identity sign this selector is — is answered **in place**
+    (`kScopedRpcOp`, `kScopedRpcHead = 12 + 20`, `kScopedRpcPayload = 512`), the `'OFS1'` blob going in the
+    payload at offset 32 with the consumed length at 544 and a success status at 548, the caller's 32 header
+    bytes untouched and bound as the blob's request hash. Every other operation still reaches the handler.
   - **Selector 40 `(in=32 out=32)`**: user-buffer `IOMemoryDescriptor` crypto RPC (`userAddr@8`, `bufSize@16`,
     `dataLen@20`, returning FairPlay error `-42028` on failure). Relayed to user space since 2026-12-10 (refused
     with `0xe00002c7` before); raising `kMaxSelector` from 32 to 48 keeps its log line to once per boot instead of
@@ -112,7 +121,7 @@ the `CFBundleIdentifier` property `com.apple.driver.FairPlayIOKit` and `OneiOSSo
 |---|---|
 | The start | `oneios_fairplay_start` from `oneios_board_late_start` (0118): reads the `oneios-fairplay` boot arg, registers the **four** classes in a module load (the service plus the user client's base and three entitled spellings), makes and **self-tests** the device identity (stage 2; `0x82` if it fails), attaches the service and publishes the identity in the registry. |
 | Selectors 0-5 | the open/init handshake (like libaks's): succeed with no outputs, so a client does not drop and reopen on every call while the ABI is unknown. |
-| Selector 21 — **scoped identity sign** (the recovered 552-byte in-place workhorse) | the FairPlay device-identity provider's `sign(DataBufferView, IBag, BundleInfoWrapper, byte)`: the input frame `[1 byte mode][1 byte scope length][scope (≤64)][request bytes…]` parsed from the shared buffer (in place, up to the recovered 0x228 frame), mode `0` basic / `1` full (anything else refused); the output is a 140-byte `OFS1` blob — device id, scope hash, request hash, mode, HMAC self-signature — written at the frame's head with the actual length reported by reference; selector 8 verifies it. |
+| Selector 21 — **scoped identity sign** (the recovered 552-byte in-place workhorse) | two shapes, told apart by the frame's SIZE. **At exactly 552 bytes** the caller is `fairplayd.H2` staging Apple's multiplexed kernel RPC frame `[u32 arg0][u32 arg1][u32 arg2][20 header bytes][512-byte payload][u32 payloadLen@544][i32 status@548]`, and `arg0` is the operation: the scoped identity sign (`2`, the head a live boot stages, `02 00 00 00`) is **answered in place** — the 140-byte `OFS1` blob in the payload at offset 32, the consumed length at 544 and a success status at 548, the caller's 32 header bytes untouched and bound as the blob's request hash — while any other operation still goes to the user-space handler (2026-12-1x, the SM-S948B session that returned `0xe00002d8`; it is the frame selector 100 answers at 144 bytes, one payload size up). **Shorter frames** are the OneiOS shape: the FairPlay device-identity provider's `sign(DataBufferView, IBag, BundleInfoWrapper, byte)` — input `[1 byte mode][1 byte scope length][scope (≤64)][request bytes…]`, mode `0` basic / `1` full (anything else refused), output the 140-byte `OFS1` blob at the frame's head with the actual length reported by reference. Either way the blob carries the device id, a scope hash, a request hash, the mode and an HMAC self-signature; selector 8 verifies it. |
 | Selector 22 — **device identity** (the recovered NULL-input/byref-out query shape) | returns the 104-byte self-signed `"OFP1"` certificate when `out >= 104`, or a 4-byte `uint32_t` OneiOS software version/status word (`(kIdentityVersion << 24) \| storeKeyed`, `outSize = 4`) for the live `(in=0 out=4)` wire query observed from `fairplayd.H2` / `fairplaydeviceidentityd` in boot12. |
 | Selector 23 — **hardware info** (the same recovered query shape; the operation is new) | returns the 24-byte kind-tagged `OHW1` record (`AMSFairPlayGetHardwareInfo`, kinds `1..20` OneiOS's own allocation) when `out >= 24`, or the 4-byte `uint32_t` kind value (`kOneiOSDeviceType = 1` for default kind 1, `outSize = 4`) for the live `(in=0 out=4)` wire query observed from `fairplayd.H2` / `fairplaydeviceidentityd` in boot12. Empty input answers default kind 1; 4 bytes request a kind. |
 | Selector 26 — **device type** (the recovered 16-byte in-place control op) | word 0 = the OneiOS device-type code (1 = "OneiOS hosted software FairPlay device"), bytes 4..16 = the first model bytes when a full frame is offered — first-word compatible with the bare-`uint32` device-type consumer the AMS evidence describes (`AMSFairPlayGetDeviceType` fills exactly 4 bytes). The full model string stays in the registry (`OneiOSFairPlayDeviceTypeModel`). |

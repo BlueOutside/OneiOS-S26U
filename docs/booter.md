@@ -247,6 +247,26 @@ nothing under `/sys/power`; section 2.9), which the return completes.
 | 4 | kernel panic, or a kernel fault the kernel did not take |
 | 5 | a fault in xnuhost's own code (it re-raises the signal) |
 
+## 1a. The Data store when a session panicked
+
+A boot that panics stops the guest in the middle of its APFS writes. The runtime flushes the store and counts the
+flushes (`disk N: … flushes F in T ms`), but a checkpoint whose container object map block is then written over by
+later metadata leaves a store nothing can walk: on the S26 Ultra of 2026-12-12, after about eight panics,
+`oneios-tool image apfs-checkpoints data.img` reports `refused the container's object map at block N (…):
+it is a tree node, not the container's object map` at every checkpoint, xid 18151 up to 18666.
+
+The guest still mounts and writes such a store — XNU is lenient — so the failure shows up as a system that booted but
+lost its contents: LaunchServices lists only what the read-only system volume carries (Settings and Phone), every
+preference falls back to its default (double-tap to wake, the torch), `audiomxd` gets no clients
+(`ONEIOS AUDIO: speaker idle … engine 0 periods`) and CommCenter has no saved configuration, so audio and the modem
+look dead. The healthy images read normally with the same call (`apfs-ls os.img /`, `app.img`, `systemos.img`), which
+is how a damaged store is told apart from a reader problem.
+
+Recovery is a new store, not a repair: stop the session, remove `<data>/data.img` and keep `unique-chip-id` (the next
+store reuses it, so the guest's identity and FairPlay root stay the same). The next start unpacks the tar `data.seed`
+into a fresh store. The kernel, the image set and the runtime are untouched by this; only the guest's installed apps,
+preferences and daemon state are gone.
+
 ## 2. Architecture
 
 ```text
@@ -2913,3 +2933,7 @@ In order. 1-3 are the kernel agent's with this ABI; the rest are split as noted.
    guest side UniXNU-droidvm's `DroidVMVirtioGpu3D.cpp` and the Metal plugin. (In since: `src/virtio_gpu.rs` serves 2D and 3D, the renderer is `src/gpu3d_kgsl.rs` on drm2kgsl, [gpu.md](gpu.md).)
 8. Then: the bridges' first run on the phone (network, sound, haptics, Bluetooth are wired and untested),
    battery, a guest-initiated shutdown on `SIGTERM`, the uid drop and trap batching.
+
+### S26 Ultra baseband descriptor
+
+The SM-S948B experiment publishes the guest baseband descriptor only after the native cellular worker starts and the existing eligibility checks pass. It uses the scalar descriptor variant, without importing device-tree links or opaque firmware configuration. See [cellular.md](cellular.md#opt-in-native-radio-on-the-galaxy-s26-ultra).

@@ -1,0 +1,21 @@
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -6127,7 +6127,16 @@
+ 				OSAddAtomic16(1, ptd_wiredcnt_ptr);
+ 				pmap_ledger_credit(pmap, task_ledgers.wired_mem, amount);
+ 			} else {
+-				OSAddAtomic16(-1, ptd_wiredcnt_ptr);
++				SInt32 prev_wired = OSAddAtomic16(-1, ptd_wiredcnt_ptr);
++				/* OneiOS: this is the only decrement of a PTD's wired count with no
++				 * underflow check, so a bad count here surfaced later, in pmap_enter's
++				 * temporary pin, as "pmap_enter(): over-unwire". Name it here instead. */
++				if (__improbable(prev_wired <= 0)) {
++					panic("%s: wired underflow on enter: pte %p (va 0x%llx) pmap %p ptd %p "
++					    "wired=%d ref=%d old=0x%llx new=0x%llx",
++					    __func__, pte_p, v, pmap, ptep_get_ptd(pte_p), prev_wired,
++					    ptep_get_info(pte_p)->refcnt, (uint64_t)*old_pte, (uint64_t)new_pte);
++				}
+ 				pmap_ledger_debit(pmap, task_ledgers.wired_mem, amount);
+ 			}
+ 		}

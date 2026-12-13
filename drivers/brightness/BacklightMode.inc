@@ -32,8 +32,9 @@ static BOOL oneiosInitBLControl(id self, SEL command, long long mode) {
 
 __attribute__((constructor)) static void oneiosBacklightMode() {
     if (strcmp(getprogname(), "backboardd")) return;
-    char args[1024] = {};
-    size_t size = sizeof(args) - 1;
+    // 4096: the hosted BOOT_LINE_LENGTH is 4096; a smaller buffer makes sysctlbyname answer ENOMEM (see ScreenRecord.inc).
+    char args[4096] = {};
+    size_t size = sizeof args;
     if (!sysctlbyname("kern.bootargs", args, &size, nullptr, 0) && strstr(args, "oneios-bl-mode=0")) {
         os_log(OS_LOG_DEFAULT, "OneiOS backlight: oneios-bl-mode=0: CoreBrightness keeps its own mode");
         return;
@@ -83,8 +84,9 @@ static BOOL oneiosUseSync(id self, SEL command, id display) {
 
 __attribute__((constructor)) static void oneiosBacklightSync() {
     if (strcmp(getprogname(), "backboardd")) return;
-    char args[1024] = {};
-    size_t size = sizeof(args) - 1;
+    // 4096: the hosted BOOT_LINE_LENGTH is 4096; a smaller buffer makes sysctlbyname answer ENOMEM (see ScreenRecord.inc).
+    char args[4096] = {};
+    size_t size = sizeof args;
     if (!sysctlbyname("kern.bootargs", args, &size, nullptr, 0) && strstr(args, "oneios-bl-sync=1")) {
         os_log(OS_LOG_DEFAULT, "OneiOS backlight: oneios-bl-sync=1: CoreBrightness keeps frame-synchronous brightness");
         return;

@@ -66,6 +66,10 @@ constexpr uint32_t kMessageControlEvent = 0xe3ff8100;     // libIOABP: IOABPCont
 constexpr uint32_t kMessageInterfaceEvent = 0xe3ff8101;    // IOABPClass::notificationCallback's
 constexpr uint32_t kStageAMSS = 3;                        // GUESS: the control service's `bootstage` for mission mode; user space only
                                                           // asks "< 2" (TelephonyBasebandControllerIsBootStageDownABP)
+/// The highest stage the control service publishes (`bootstage` and the state event's argument), lowered by
+/// `oneios-bb-stage=N` for a boot that wants to see what the guest does with an earlier modem: with N < 2 the guest's
+/// controller reads the baseband as down. Unset it is kStageAMSS, which is what every boot before this one published.
+static uint32_t gStageMax = kStageAMSS;
 // kMaxQueue: frames from the host that wait for CommCenter's next read. The proxy hands each of the modem's indications to
 // every client that shares its endpoint, so one NAS indication at the start is 17 frames, and four of them came within
 // 3 ms of each other (S25 Ultra, 2026-11-17 14:37): 64 waiting frames overflowed, a CTL answer (Get Client ID, txid 80)
@@ -156,6 +160,32 @@ public:
 };
 OSDefineMetaClassAndStructors(AppleBasebandUserClient, IOUserClient);
 
+// ---- the PDP manager family ----------------------------------------------------------------------------------------------
+// IOKit's `IOProviderClass` matching walks the class hierarchy, and three different consumers look for three different
+// levels of it: libPCITransport's pci::event::PDPListener matches `AppleBasebandPCIPDPManagerBase`, libTelephony's
+// ApplePDPHelper the leaf `AppleBasebandPCIPDPManager`, and CommCenter's data plane the `AppleBasebandPCIMAVPDPManager`
+// below it (the arrangement UniXNU's QcomBaseband reference publishes; its `pdp` layer only registers the pdp_ip
+// interfaces, which `pdp_start()` already does here). Publishing the leaf answers all three.
+//
+// 24B156 asks for it and 24A446 did not: a boot's `oneios-iokit=CommCenter` trace shows
+// `match {IOProviderClass=AppleBasebandPCIPDPManager …} -> none` (and the same for MAVPDP, ICEPDP and
+// AirshipDaleBasebandDataPlane) before CommCenter settles on building no QMI transport at all — the guest then stalls on
+// `Message stalled for svc=0 msgid=0x22` while the host bridge never sees an interface open.
+class AppleBasebandPCIPDPManagerBase : public IOService {
+    OSDeclareDefaultStructors(AppleBasebandPCIPDPManagerBase);
+};
+OSDefineMetaClassAndStructors(AppleBasebandPCIPDPManagerBase, IOService);
+
+class AppleBasebandPCIPDPManager : public AppleBasebandPCIPDPManagerBase {
+    OSDeclareDefaultStructors(AppleBasebandPCIPDPManager);
+};
+OSDefineMetaClassAndStructors(AppleBasebandPCIPDPManager, AppleBasebandPCIPDPManagerBase);
+
+class AppleBasebandPCIMAVPDPManager : public AppleBasebandPCIPDPManager {
+    OSDeclareDefaultStructors(AppleBasebandPCIMAVPDPManager);
+};
+OSDefineMetaClassAndStructors(AppleBasebandPCIMAVPDPManager, AppleBasebandPCIPDPManager);
+
 // ---- AppleBasebandPCIControl ---------------------------------------------------------------------------------------------
 class AppleBasebandPCIControl : public IOService {
     OSDeclareDefaultStructors(AppleBasebandPCIControl);
@@ -190,6 +220,7 @@ public:
     unsigned fHead, fCount, fDeepest;            // fDeepest: the most frames that waited at once (logged as it grows)
     struct Pending { IOMemoryDescriptor *md; uint64_t size; AsyncRef ref; } fPending[kMaxPending];
     unsigned fNPending;
+    bool fFirstFrame;                            // the first QMUX frame from the guest is logged once, with its service
 
     bool setup(uint32_t iface, const char *name);
     void free(void) APPLE_KEXT_OVERRIDE;
@@ -469,6 +500,7 @@ AppleBasebandPCIInterface::setup(uint32_t iface, const char *name)
     }
     fIface = iface;
     fHead = fCount = fDeepest = 0;
+    fFirstFrame = false;
     strlcpy(fName, name, sizeof(fName));
     fLock = IOLockAlloc();
     if (fLock == nullptr) {
@@ -755,6 +787,14 @@ AppleBasebandPCIUserClient::doExternal(uint32_t selector, IOExternalMethodArgume
                 return kIOReturnMessageTooLarge;
             }
             memcpy(message + sizeof(header), args->structureInput, size);
+        }
+        const uint8_t *qmux = message + sizeof(header);
+        if (!interface->fFirstFrame && size >= 10 && qmux[0] == 0x01) {
+            // The step the guest is on, named once per interface: service 11 (UIM) asks for the card status first, 3 (NAS)
+            // for the serving system, 1 (WDS) for the data call; 0 is CTL (the proxy answers it itself).
+            interface->fFirstFrame = true;
+            BB_LOG("%s: first QMUX frame from %s: %u bytes, service %u, message 0x%04x\n", interface->fName, fProc,
+                   (unsigned)size, (unsigned)qmux[4], (unsigned)(qmux[8] | qmux[9] << 8));
         }
         int rc = oneios_bridge_send(OB_CH_BASEBAND, OB_BB_DATA, message, sizeof(header) + size);
         __atomic_add_fetch(&oneios_baseband_counts[1], size, __ATOMIC_RELAXED);
@@ -1093,8 +1133,15 @@ void from_host(void *, uint16_t type, const uint8_t *payload, uint32_t length)
         if (n <= 16 || state.stage != before) {
             BB_LOG("host state: link %u, stage %u%s\n", state.link, state.stage, state.stage != before ? " (changed)" : "");
         }
-        if (gControl != nullptr && state.stage != before && before != 0) {
-            static_cast<AppleBasebandPCIControl *>(gControl)->setStage(state.stage ? kStageAMSS : 0);
+        // Every transition reaches the clients, including the first one out of the state this table starts in (gStage is
+        // 0). The query at the start of the start_proxy answers with the stage the modem is at, so the 0 -> AMSS step is
+        // the ordinary case, not an edge: holding it back left CommCenter's baseband manager with a control node that
+        // said AMSS (bootstage) and a client list that was told nothing, and 0xe3ff8001 ("baseband alive") is the message
+        // libTelephonyBasebandDynamic waits for before it opens a pipe. A stage that does not change still says nothing.
+        if (gControl != nullptr && state.stage != before) {
+            BB_LOG("baseband state: stage %u (was %u), link %u: bootstage %u and event 0xe3ff8001 to the clients\n",
+                state.stage, before, state.link, state.stage ? (state.stage < gStageMax ? state.stage : gStageMax) : 0);
+            static_cast<AppleBasebandPCIControl *>(gControl)->setStage(state.stage ? (state.stage < gStageMax ? state.stage : gStageMax) : 0);
             static_cast<AppleBasebandPCIControl *>(gControl)->event(0, state.stage, state.link);
         }
     } else {
@@ -1195,7 +1242,7 @@ void start_thread(void *, wait_result_t)
         gControl = nullptr;
         return;
     }
-    static_cast<AppleBasebandPCIControl *>(gControl)->setStage(kStageAMSS);
+    static_cast<AppleBasebandPCIControl *>(gControl)->setStage(gStageMax);
     unsigned made = 0;
     for (const IfRow &row : kInterfaces) {
         if (row.boot) {
@@ -1220,6 +1267,11 @@ void start_thread(void *, wait_result_t)
         oneios_baseband_stage = 0x84;
         return;
     }
+    // The data plane's manager: CommCenter probes this class before it builds a QMI transport (see the PDP manager comment
+    // above). A failure here is not fatal — the baseband and its interfaces are already in the registry.
+    if (!publish(OSTypeAlloc(AppleBasebandPCIMAVPDPManager), resources, "AppleBasebandPCIMAVPDPManager")) {
+        BB_LOG("the PDP manager was not published: CommCenter may build no QMI transport\n");
+    }
     oneios_baseband_stage = 2;
     oneios_bridge_send(OB_CH_BASEBAND, OB_BB_QUERY, nullptr, 0);
     pdp_start();
@@ -1232,12 +1284,24 @@ extern "C" void
 oneios_baseband_start(void)
 {
     uint32_t enabled = 0;
-    if (!PE_parse_boot_argn("oneios-native-cellular", &enabled, sizeof(enabled)) || enabled != 1) return;
+    if (!PE_parse_boot_argn("oneios-native-cellular", &enabled, sizeof(enabled)) || enabled != 1) {
+        // One line, every boot: without it a session with no modem says nothing at all, and "the baseband never came up"
+        // and "the baseband was never asked for" read the same in the log.
+        BB_LOG("off: oneios-native-cellular is not 1: no baseband services and no /baseband handling this boot\n");
+        return;
+    }
     static bool tried;
     if (tried) {
         return;
     }
     tried = true;
+    // The stage experiment: oneios-bb-stage=N publishes at most N, so a boot can watch what the guest's controller does
+    // with a modem it reads as earlier than mission mode. Above kStageAMSS or absent, nothing changes.
+    uint32_t stage = kStageAMSS;
+    if (PE_parse_boot_argn("oneios-bb-stage", &stage, sizeof(stage)) && stage < kStageAMSS) {
+        gStageMax = stage;
+        BB_LOG("oneios-bb-stage=%u: the control service publishes at most stage %u this boot\n", stage, gStageMax);
+    }
     thread_t thread;
     if (kernel_thread_start(start_thread, nullptr, &thread) == KERN_SUCCESS) {
         thread_deallocate(thread);

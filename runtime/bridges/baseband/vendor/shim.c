@@ -35,6 +35,7 @@ void *oneios_qmux_new(unsigned interface, bool simulated, oneios_raw_fn out, one
     cfg.calls_ctx = q;
     // No diagnostic traffic dump, no guest-supplied policy, and no disabling the default policy.
     cfg.max_clients_per_service = 64;
+    cfg.name = interface == 4 ? "qmux1" : "qmux2";       // every line the transport logs names the interface
     q->proxy = qmux_proxy_create(&cfg, out, ctx);
     if (!q->proxy) { free(q); return NULL; }
     return q;

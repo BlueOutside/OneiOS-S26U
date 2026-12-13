@@ -86,6 +86,9 @@ struct qmux_proxy {
   uint8_t rx[2 * MAX_FRAME];
   size_t rxn;
   unsigned dropped;
+  // The first request the guest sends of each (service, message): the boot's step trail, one line each (step_note).
+  struct { unsigned service; uint16_t msg; } step[24];
+  unsigned nstep;
   uint8_t ctl_txn;
   FILE *trace;
   uint8_t mbuf[QMI_BUF];
@@ -230,6 +233,24 @@ static void note_line(qmux_proxy *p, unsigned service, unsigned cid, const char 
   if (msg >= 0) fprintf(p->cfg.log, " msg=0x%04x", msg);
   if (why) fprintf(p->cfg.log, " %s", why);
   fputc('\n', p->cfg.log);
+  fflush(p->cfg.log);
+}
+
+// The guest's first request per (service, message) on this transport, once each: a boot then names its own step in the
+// order CommCenter takes them (CTL's version and client ids, UIM's card status and reads, NAS's serving system, WDS's
+// data call) instead of only the requests the policy refuses. Bounded to 24 pairs, then silent.
+static void step_note(qmux_proxy *p, unsigned service, unsigned cid, uint16_t msg, size_t n)
+{
+  if (!p->cfg.log) return;
+  for (unsigned i = 0; i < p->nstep; i++)
+    if (p->step[i].service == service && p->step[i].msg == msg) return;
+  if (p->nstep == sizeof p->step / sizeof p->step[0]) return;
+  p->step[p->nstep].service = service;
+  p->step[p->nstep].msg = msg;
+  p->nstep++;
+  char nb[16];
+  fprintf(p->cfg.log, "%s * %s c%u first request msg=0x%04x, %u bytes\n", p->name, svc_name(service, nb, sizeof nb),
+          cid, msg, (unsigned)n);
   fflush(p->cfg.log);
 }
 
@@ -1143,6 +1164,7 @@ static void handle_frame(qmux_proxy *p, const uint8_t *f, size_t n)
 {
   trace_frame(p, '>', f, n, NULL);
   if (f[3] & 0x80) { note_line(p, f[4], f[5], "frame with the service flag from the guest, dropped", -1, NULL); return; }
+  if (n >= 10 && f[6] == 0) step_note(p, f[4], f[5], (uint16_t)(f[8] | f[9] << 8), n);   // a request: name the step once
   if (f[4] == 0) ctl_handle(p, f + 6, n - 6);
   else service_handle(p, f[4], f[5], f + 6, n - 6);
 }

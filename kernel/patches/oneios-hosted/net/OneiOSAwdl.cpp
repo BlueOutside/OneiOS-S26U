@@ -102,6 +102,8 @@ awdl_tsf_clock gClock;
 oneios_awdl_tsf_map gTsfMap;
 uint64_t gLastStatsNs;
 struct awdl_stats gLastStats;
+char gLastSeqText[AWDL_SEQ_SLOTS * 4 + 1];  // the 16-slot map as last printed, so a map change alone logs
+uint8_t gPeerSeqShown[AWDL_MAX_PEERS][AWDL_SEQ_SLOTS];  // the same per peer, so one line says what it advertises
 
 thread_call_t gTimer, gDeferred, gCreate, gDownCreate;
 ifnet_t gIf;
@@ -150,6 +152,64 @@ const uint8_t *airMacLocked()
     return (gHostRunning && validUnicastMac(gAirMac)) ? gAirMac : gMac;
 }
 
+// The sequence we are running, one channel number per slot ("-" for a slot on no channel), and the sequence a peer
+// advertises: AirDrop dies where the two disagree, so the 60 s lines must show both.
+size_t formatChannels(char *out, size_t len, const struct awdl_chan chan[AWDL_SEQ_SLOTS])
+{
+    size_t at = 0;
+    if (len)
+        memset(out, 0, len);
+    for (unsigned i = 0; chan && i < AWDL_SEQ_SLOTS && at + 5 < len; ++i) {
+        if (i)
+            out[at++] = ',';
+        unsigned ch = awdl_chan_primary(chan[i]);
+        if (!ch) {
+            out[at++] = '-';
+            continue;
+        }
+        char digits[3];
+        unsigned n = 0;
+        while (ch && n < sizeof digits) {
+            digits[n++] = (char)('0' + ch % 10u);
+            ch /= 10u;
+        }
+        while (n)
+            out[at++] = digits[--n];
+    }
+    if (len)
+        out[at < len ? at : len - 1] = 0;
+    return at;
+}
+
+// A peer's map repeats when it advertises fewer than 16 entries, as AWDL's own sequence encoding allows.
+void peerChannels(const struct awdl_peer *p, struct awdl_chan out[AWDL_SEQ_SLOTS])
+{
+    const unsigned n = p->seq.count ? p->seq.count : 1;
+    for (unsigned i = 0; i < AWDL_SEQ_SLOTS; ++i)
+        out[i] = p->seq.chan[i % n];
+}
+
+void logPeerChannelsLocked()
+{
+    for (unsigned i = 0; i < AWDL_MAX_PEERS; ++i) {
+        const struct awdl_peer *p = awdl_core_peer(gCore, i);
+        if (!p)
+            continue;
+        struct awdl_chan chan[AWDL_SEQ_SLOTS];
+        peerChannels(p, chan);
+        uint8_t map[AWDL_SEQ_SLOTS];
+        for (unsigned s = 0; s < AWDL_SEQ_SLOTS; ++s)
+            map[s] = awdl_chan_primary(chan[s]);
+        if (!memcmp(map, gPeerSeqShown[i], sizeof map))
+            continue;
+        memcpy(gPeerSeqShown[i], map, sizeof map);
+        char slots[sizeof gLastSeqText];
+        formatChannels(slots, sizeof slots, chan);
+        IOLog("ONEIOS AWDL: peer %02x:%02x:%02x:%02x:%02x:%02x seq=%s timed=%d\n", p->addr[0], p->addr[1], p->addr[2],
+              p->addr[3], p->addr[4], p->addr[5], slots, p->next_aw_tsf ? 1 : 0);
+    }
+}
+
 void logStatsLocked(const char *reason)
 {
     if (!gCore)
@@ -159,8 +219,14 @@ void logStatsLocked(const char *reason)
         return;
     if (!s->af_rx && !s->af_tx && !s->data_rx && !s->data_tx && !s->data_bad && !s->data_drop && !s->tx_refused)
         return;
-    IOLog("ONEIOS AWDL: stats (%s): af_rx=%u af_tx=%u data_rx=%u data_tx=%u data_bad=%u data_drop=%u tx_refused=%u\n",
-          reason, s->af_rx, s->af_tx, s->data_rx, s->data_tx, s->data_bad, s->data_drop, s->tx_refused);
+    char slots[sizeof gLastSeqText];
+    formatChannels(slots, sizeof slots, awdl_core_sequence(gCore));
+    logPeerChannelsLocked();
+    IOLog("ONEIOS AWDL: stats (%s): af_rx=%u af_tx=%u data_rx=%u data_tx=%u data_bad=%u data_drop=%u tx_refused=%u "
+          "resyncs=%u sync_err_us=%d seq=%s\n",
+          reason, s->af_rx, s->af_tx, s->data_rx, s->data_tx, s->data_bad, s->data_drop, s->tx_refused, s->resyncs,
+          s->last_sync_error_us, slots);
+    memcpy(gLastSeqText, slots, sizeof gLastSeqText);
     gLastStats = *s;
     gLastStatsNs = hostNs();
 }
@@ -176,9 +242,12 @@ void maybeLogStatsLocked()
     if (!s)
         return;
     gLastStatsNs = ns;
+    char slots[sizeof gLastSeqText];
+    formatChannels(slots, sizeof slots, awdl_core_sequence(gCore));
     if (s->af_rx == gLastStats.af_rx && s->af_tx == gLastStats.af_tx && s->data_rx == gLastStats.data_rx &&
         s->data_tx == gLastStats.data_tx && s->data_bad == gLastStats.data_bad &&
-        s->data_drop == gLastStats.data_drop && s->tx_refused == gLastStats.tx_refused)
+        s->data_drop == gLastStats.data_drop && s->tx_refused == gLastStats.tx_refused &&
+        s->resyncs == gLastStats.resyncs && !memcmp(slots, gLastSeqText, sizeof gLastSeqText))
         return;
     logStatsLocked("60s");
 }

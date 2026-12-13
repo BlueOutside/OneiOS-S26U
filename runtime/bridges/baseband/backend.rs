@@ -108,7 +108,34 @@ impl Pipe {
                 oneios_qmux_new(interface, simulated, raw, calls, ctx.pointer())
             }
         };
-        Some(Self { raw: NonNull::new(ptr)?, _context: ctx, packets })
+        let Some(raw) = NonNull::new(ptr) else {
+            // The transport is opened here, the first time the guest opens the interface (baseband/vendor/qmi: the QRTR
+            // socket, then the name service). Without this line a refused QRTR socket or a silent name service reaches
+            // the guest as "link down" and nothing else.
+            let e = std::io::Error::last_os_error();
+            xh_core::loge!(
+                "cellular: {}: no transport to the modem ({e}): the guest sees the link down",
+                if packets {
+                    "data"
+                } else if interface == OB_BB_IF_QMUX1 {
+                    "qmux1"
+                } else {
+                    "qmux2"
+                }
+            );
+            return None;
+        };
+        xh_core::logi!(
+            "cellular: {}: transport open",
+            if packets {
+                "data"
+            } else if interface == OB_BB_IF_QMUX1 {
+                "qmux1"
+            } else {
+                "qmux2"
+            }
+        );
+        Some(Self { raw, _context: ctx, packets })
     }
     fn push(&self, unit: u32, bytes: &[u8]) {
         // SAFETY: the live Pipe owns this pointer and calls its matching API on its worker.
@@ -138,6 +165,48 @@ enum Event {
     Packet(u64, u16, Vec<u8>),
     Wake,
 }
+
+/// The requests each kind of guest traffic arrived as, counted per session. The guest sees one symptom for three
+/// different faults — a QMI client waiting for an answer (CommCenter logs `Message stalled`): the bridge never got an
+/// open, the open failed, or a frame arrived with no pipe and was dropped. The first few lines of each kind tell them
+/// apart in a log, which is the only place the difference is visible.
+static REQUESTS: [AtomicU64; 5] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+/// QMI frames dropped for want of a pipe, one count per interface.
+static DROPPED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+/// How many lines of each kind are worth a boot's log.
+const LOG_FIRST: u64 = 5;
+
+fn note_request(kind: u16, len: usize, request: Option<&Request>) {
+    let slot = match request {
+        Some(Request::Open(_)) => 0,
+        Some(Request::Close(_)) => 1,
+        Some(Request::Qmux { .. }) => 2,
+        Some(Request::Packet { .. }) => 3,
+        Some(Request::LinkState) | None => 4,
+    };
+    let n = REQUESTS[slot].fetch_add(1, Ordering::Relaxed) + 1;
+    if n > LOG_FIRST {
+        return;
+    }
+    match request {
+        Some(Request::Open(interface)) => {
+            xh_core::logi!("cellular: guest asked for interface {interface} ({n} of {LOG_FIRST} shown)")
+        }
+        Some(Request::Close(interface)) => {
+            xh_core::logi!("cellular: guest closed interface {interface} ({n} of {LOG_FIRST} shown)")
+        }
+        Some(Request::Qmux { interface, bytes }) => {
+            xh_core::logi!("cellular: guest sent {} bytes for interface {interface} ({n} of {LOG_FIRST} shown)", bytes.len())
+        }
+        Some(Request::Packet { unit, ip }) => {
+            xh_core::logi!("cellular: guest sent {} bytes for unit {unit} ({n} of {LOG_FIRST} shown)", ip.len())
+        }
+        Some(Request::LinkState) => xh_core::logi!("cellular: guest asked the link state ({n} of {LOG_FIRST} shown)"),
+        None => xh_core::logi!(
+            "cellular: guest sent kind {kind} ({len} bytes) that the bridge does not parse ({n} of {LOG_FIRST} shown)"
+        ),
+    }
+}
 pub struct Backend {
     shared: Arc<Shared>,
     queue: SyncSender<Event>,
@@ -145,6 +214,22 @@ pub struct Backend {
 }
 impl Backend {
     pub fn start(simulated: bool, send: super::Callback) -> std::io::Result<Self> {
+        if !simulated {
+            // baseband/celldata.c: the guest's pdp_ip<u> is the phone's rmnet_data<7 + u>, u = 0..6 (QMUX_DATA_MUX_BASE).
+            // Which of them exist on this phone belongs in the log before the guest's first packet, not after it is lost.
+            let have: Vec<u8> = (7u8..=13)
+                .filter(|n| std::path::Path::new(&format!("/sys/class/net/rmnet_data{n}")).exists())
+                .collect();
+            if have.len() == 7 {
+                xh_core::logi!("cellular: data: rmnet_data7..13 all present: seven pdp_ip units can carry");
+            } else {
+                let missing: Vec<u8> = (7u8..=13).filter(|n| !have.contains(n)).collect();
+                xh_core::logi!(
+                    "cellular: data: {} of rmnet_data7..13 present, missing {missing:?}: a pdp_ip unit without its netdev drops its packets",
+                    have.len()
+                );
+            }
+        }
         let (queue, recv) = mpsc::sync_channel::<Event>(128);
         let shared = Arc::new(Shared {
             generation: AtomicU64::new(0),
@@ -201,8 +286,15 @@ impl Backend {
                         };
                         (state.send)(generation, OB_BB_STATE, &msg.to_bytes());
                     };
-                    match Request::parse(kind, &payload) {
-                        Some(Request::LinkState) => send_state(slots.iter().any(Option::is_some)),
+                    let request = Request::parse(kind, &payload);
+                    note_request(kind, payload.len(), request.as_ref());
+                    match request {
+                        // The query comes from the driver's start_proxy, before any pipe exists, and it describes the
+                        // modem, not our bookkeeping: rild has the phone's own modem up and running already, so it is
+                        // up whatever the guest has opened. Answering `slots` made the first answer "down" on every
+                        // boot, and CommCenter's baseband manager will not open a pipe to a baseband it was told is
+                        // down, so the pipe that would have made it "up" was never opened.
+                        Some(Request::LinkState) => send_state(true),
                         Some(Request::Open(interface)) => {
                             let slot = &mut slots[(interface - OB_BB_IF_QMUX1) as usize];
                             if slot.is_none() {
@@ -216,8 +308,19 @@ impl Backend {
                             state.calls.lock().unwrap_or_else(|e| e.into_inner())[index] = [None; 2];
                         }
                         Some(Request::Qmux { interface, bytes }) => {
-                            if let Some(slot) = &slots[(interface - OB_BB_IF_QMUX1) as usize] {
-                                slot.push(0, bytes);
+                            match &slots[(interface - OB_BB_IF_QMUX1) as usize] {
+                                Some(slot) => slot.push(0, bytes),
+                                // A frame with no pipe is dropped, and from the guest side that is indistinguishable
+                                // from a modem that took the request and never answered: say it, once per interface.
+                                None => {
+                                    let n = DROPPED[(interface - OB_BB_IF_QMUX1) as usize].fetch_add(1, Ordering::Relaxed) + 1;
+                                    if n <= LOG_FIRST {
+                                        xh_core::logi!(
+                                            "cellular: dropped {} bytes for interface {interface}: no pipe is open",
+                                            bytes.len()
+                                        );
+                                    }
+                                }
                             }
                         }
                         Some(Request::Packet { unit, ip: bytes }) if !simulated => {
@@ -299,7 +402,8 @@ mod tests {
         backend.push(OB_BB_QUERY, &[]);
         let (epoch, kind, reply) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!((epoch, kind), (generation + 1, OB_BB_STATE));
-        assert_eq!(ObBbState::parse(&reply).unwrap().link, OB_BB_LINK_DOWN);
+        // The reset closed the pipes, and the answer is still up: the state describes the modem, not the guest's pipes.
+        assert_eq!(ObBbState::parse(&reply).unwrap().link, OB_BB_LINK_UP);
         backend.close();
         assert!(!backend.current(epoch));
     }

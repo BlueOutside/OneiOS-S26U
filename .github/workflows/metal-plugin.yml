@@ -111,7 +111,9 @@ jobs:
           set -euo pipefail
           if report=$(scripts/setup/ios-toolchain.sh 2>&1); then
             printf '%s\n' "$report"
-          elif [[ "$report" == "ios toolchain: missing: the iOS 27 stubs in "*" (scripts/setup/ios-toolchain.sh --tbd, after the image set is built)" ]]; then
+          # scripts/setup/ios-toolchain.sh names the build in that line ("the iOS 27.2.1 (24B156) stubs in ..."), so the
+          # match takes any version and build: this workflow has no image-set input and links against Xcode's stubs.
+          elif [[ "$report" == "ios toolchain: missing: the iOS "*" stubs in "* ]]; then
             printf '%s\n' "$report"
             echo "Using Xcode SDK stubs; this workflow has no guest image-set input."
           else

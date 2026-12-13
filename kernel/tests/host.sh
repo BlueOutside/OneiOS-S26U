@@ -164,6 +164,201 @@ grep -q 'kProvisioningHead  = 12 + 20' "$fairplay" || fail "0118: the provisioni
 grep -q 'static_assert(kProvisioningPayload == kIdentitySize' "$fairplay" || fail "0118: the provisioning payload must be exactly the 104-byte certificate"
 grep -q 'memcpy(frame + kProvisioningHead, &blob, wrote);' "$fairplay" || fail "0118: the certificate goes at the header offset (32), not 24"
 ! grep -q 'memcpy(frame + 4 + 20, &blob' "$fairplay" || fail "0118: the provisioning write must not use the 4+20 offset"
+# Selector 21 at fairplayd.H2's OWN size (2026-12-1x, the SM-S948B session: `selector 21 (scoped identity
+# sign) from fairplayd.H2 (in=552 out=552): 0xe00002d8`): the 552-byte frame is Apple's multiplexed kernel RPC
+# ([u32 arg0][u32 arg1][u32 arg2][20 header bytes][payload][u32 payloadLen@544][i32 status@548]), arg0 = 2 is
+# the scoped identity sign, and it must be ANSWERED in place there — the 'OFS1' blob in the payload, the
+# consumed length and a success status at the tail — not handed on and not answered with kIOReturnNotReady.
+# The frame is classified by its SIZE (the mode byte must not guess), the operation gate keeps every other
+# operation on the relay, and the offsets are the symbolic ones so a wrong head/tail breaks the build's
+# static_asserts (and the compiled check below) rather than a boot.
+grep -q 'kScopedRpcOp        = 2' "$fairplay" || fail "0118: the 552-byte frame's scoped-identity operation (arg0 = 2) must be named"
+grep -q 'kScopedRpcHead      = 12 + 20' "$fairplay" || fail "0118: the 552-byte frame leads with three words (12) + 20 header bytes, as selector 100"
+grep -q 'kScopedRpcHdr       = kScopedRpcHead + 4 + 4' "$fairplay" || fail "0118: the 552-byte frame ends with payloadLen + status"
+grep -q 'static_assert(kScopedRpcPayload == 512' "$fairplay" || fail "0118: the 552-byte frame's payload is 512 bytes (pinned)"
+grep -q 'static_assert(kScopedRpcPayload >= kScopedSize' "$fairplay" || fail "0118: the payload must hold the 140-byte 'OFS1' blob (pinned)"
+grep -q 'if (len == (size_t)kScopedWireFrame)' "$fairplay" || fail "0118: selector 21 must classify its 552-byte frame by SIZE"
+rpc_branch=$(grep -n 'if (len == (size_t)kScopedWireFrame)' "$fairplay" | head -1 | cut -d: -f1)
+mode_guess=$(grep -n 'bool scoped = len >= 1 && in\[0\] <= kScopedMaxMode' "$fairplay" | head -1 | cut -d: -f1)
+[ -n "$rpc_branch" ] && [ -n "$mode_guess" ] && [ "$rpc_branch" -lt "$mode_guess" ] ||
+  fail "0118: the 552-byte frame must be classified before the OneiOS mode-byte guess"
+grep -q 'if (op != kScopedRpcOp) return fairplayRelay(args, kSelScopedSign);' "$fairplay" ||
+  fail "0118: an operation that is not the scoped identity sign must still reach the user-space handler"
+grep -q 'memcpy(frame + kScopedRpcHead, blob, kScopedSize);' "$fairplay" || fail "0118: the 'OFS1' blob goes in the payload at the header offset (32)"
+grep -q 'memcpy(frame + kScopedWireFrame - 8, &payloadLen, 4);' "$fairplay" || fail "0118: the consumed length goes at 544"
+grep -q 'memcpy(frame + kScopedWireFrame - 4, &status, 4);' "$fairplay" || fail "0118: the status word goes at 548"
+awk '/^bool selfTest\(\)/ { on = 1 } /^IOByteCount outputCapacity/ { on = 0 }
+     on && /fillScopedRpcFrame\(frame, &rpcBlob\)/ { found = 1 } END { exit !found }' "$fairplay" ||
+  fail "0118: the start self-test must exercise the 552-byte frame's answer"
+# ...and the layout is RUN, not only grepped: the fill and the call path are extracted from the source itself
+# (the way 0124 extracts its classify helpers), compiled, and their answers checked against the recovered
+# frame.
+if command -v "${CXX:-c++}" > /dev/null; then
+  t=$(mktemp -d)
+  awk '/^struct ScopedBlob \{/ { on = 1 } on { print } on && /^\};/ { exit }' "$fairplay" > "$t/blob.inc"
+  awk '/^constexpr uint32_t kScoped(Magic|Version|Size|WireFrame|RpcOp|RpcHead|RpcHdr|RpcPayload|RpcMode)[ ]/ ||
+       /^constexpr char     kScopedRpcScope/' "$fairplay" > "$t/frame.inc"
+  awk '/^void fillScopedRpcFrame\(/ { on = 1 } on { print } on && /^}$/ { exit }' "$fairplay" >> "$t/frame.inc"
+  sed -n '/^IOReturn fairplayScopedRpc(/,/^}$/p' "$fairplay" > "$t/rpc.inc"
+  [ -s "$t/blob.inc" ] && [ -s "$t/frame.inc" ] && [ -s "$t/rpc.inc" ] ||
+    fail "0118: could not extract the 552-byte frame's code"
+  cat > "$t/test_frame.cpp" << 'EOF'
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+/* The service reduced to the shapes the two extracted functions use: the IOKit argument box (both members
+ * fairplayScopedRpc reads), the return codes, the identity, and a stand-in for the libkern signer. The
+ * harness checks the FRAME the answer is written into and the branch the call takes; the cipher's own
+ * correctness is the kernel start self-test's (RFC 4231 vector). */
+typedef int IOReturn;
+typedef unsigned long long IOByteCount;
+static const IOReturn kIOReturnSuccess = 0;
+static const IOReturn kIOReturnNoSpace = -536870168;
+struct IOExternalMethodArguments {
+    uint8_t *structureOutput;
+    IOByteCount structureOutputSize;
+};
+struct DeviceIdentity {
+    uint8_t root[32];
+    uint8_t identityKey[32];
+    uint8_t deviceID[32];
+    uint8_t pubKey[32];
+    bool storeKeyed;
+    bool keyed;
+};
+static DeviceIdentity gDevice;
+static uint32_t oneios_fairplay_scoped;
+static const uint32_t kSelScopedSign = 21;
+
+#include "blob.inc"    /* the source's ScopedBlob */
+
+static void signScopedBlob(ScopedBlob *b, uint32_t mode, const uint8_t *label, size_t labelLen,
+                           const uint8_t *req, size_t reqLen, const DeviceIdentity &d);
+
+#include "frame.inc"   /* the source's frame constants and fillScopedRpcFrame */
+
+static IOByteCount outputCapacity(const IOExternalMethodArguments *args)
+{
+    return args->structureOutput ? args->structureOutputSize : 0;
+}
+
+static IOReturn writeOutput(IOExternalMethodArguments *args, const uint8_t *buf, size_t len)
+{
+    if (args->structureOutput && len <= args->structureOutputSize) {
+        memcpy(args->structureOutput, buf, len);
+        args->structureOutputSize = len;
+        return kIOReturnSuccess;
+    }
+    return kIOReturnNoSpace;
+}
+
+static IOReturn fairplayRelay(IOExternalMethodArguments *, uint32_t selector) { return (IOReturn)(selector + 1); }
+
+#include "rpc.inc"     /* the source's fairplayScopedRpc */
+
+static void signScopedBlob(ScopedBlob *b, uint32_t mode, const uint8_t *label, size_t labelLen,
+                           const uint8_t *req, size_t reqLen, const DeviceIdentity &d)
+{
+    b->magic = kScopedMagic;
+    b->version = kScopedVersion;
+    b->mode = mode;
+    memcpy(b->deviceID, d.deviceID, 32);
+    memset(b->scopeHash, 0, 32);
+    memset(b->requestHash, 0, 32);
+    for (size_t i = 0; i < labelLen; ++i) b->scopeHash[i % 32] ^= label[i];
+    for (size_t i = 0; i < reqLen; ++i) b->requestHash[i % 32] ^= req[i];
+    memset(b->sig, 0x77, 32);
+}
+
+int main(void)
+{
+    /* The recovered 552-byte frame: three leading words + 20 header bytes, a 512-byte payload, then
+     * payloadLen at 544 and status at 548 (ABI-fairplayd.md section 4; a live in=552 out=552). */
+    assert(kScopedWireFrame == 552);
+    assert(kScopedRpcHead == 32);
+    assert(kScopedRpcHdr == 40);
+    assert(kScopedRpcPayload == 512);
+    assert(kScopedRpcHdr + kScopedRpcPayload == kScopedWireFrame);
+    assert(kScopedSize == 140 && kScopedSize <= kScopedRpcPayload);
+    assert(kScopedRpcOp == 2 && kScopedRpcMode == 1);
+
+    uint8_t frame[kScopedWireFrame];
+    memset(frame, 0x5a, sizeof frame);
+    const uint32_t op = kScopedRpcOp;
+    memcpy(frame, &op, 4);                          /* the boot's head: 02 00 00 00 */
+    uint8_t staged[kScopedWireFrame];
+    memcpy(staged, frame, sizeof staged);
+
+    ScopedBlob blob;
+    fillScopedRpcFrame(frame, &blob);
+
+    assert(memcmp(frame, staged, kScopedRpcHead) == 0);                /* the caller's header survives ... */
+    uint32_t keptOp = 0;
+    memcpy(&keptOp, frame, 4);
+    assert(keptOp == kScopedRpcOp);                                    /* ... including the operation word */
+    assert(memcmp(frame + kScopedRpcHead, &blob, kScopedSize) == 0);   /* the blob IS the payload */
+    assert(memcmp(frame + kScopedRpcHead, "OFS1", 4) == 0);            /* and it is the 'OFS1' blob */
+    assert(blob.mode == kScopedRpcMode);
+    assert(memcmp(blob.deviceID, gDevice.deviceID, 32) == 0);
+    uint32_t payloadLen = 0;
+    int32_t status = -1;
+    memcpy(&payloadLen, frame + kScopedWireFrame - 8, 4);
+    memcpy(&status, frame + kScopedWireFrame - 4, 4);
+    assert(payloadLen == kScopedSize);                                 /* the consumed length, at 544 */
+    assert(status == 0);                                               /* success, at 548 */
+    for (uint32_t i = kScopedRpcHead + kScopedSize; i < kScopedWireFrame - 8; ++i)
+        assert(frame[i] == 0x5a);                                      /* nothing past the blob is written */
+
+    /* Another frame's header must not share this blob's request hash: the signature is bound per request. */
+    uint8_t other[kScopedWireFrame];
+    memcpy(other, staged, sizeof other);
+    memset(other + kScopedRpcHead, 0x5a, kScopedWireFrame - kScopedRpcHead);
+    other[kScopedRpcHead - 1] ^= 1;
+    ScopedBlob otherBlob;
+    fillScopedRpcFrame(other, &otherBlob);
+    assert(memcmp(blob.requestHash, otherBlob.requestHash, 32) != 0);
+
+    /* The call at fairplayd.H2's own size: the scoped identity sign comes back whole, in place, successful. */
+    uint8_t out[kScopedWireFrame];
+    memset(out, 0x33, sizeof out);
+    IOExternalMethodArguments args;
+    args.structureOutput = out;
+    args.structureOutputSize = kScopedWireFrame;
+    /* A caller's frame with its own byte in every position, so a partial copy shows: only the payload and
+     * the two tail words may differ from what was staged. */
+    uint8_t patterned[kScopedWireFrame];
+    for (uint32_t i = 0; i < kScopedWireFrame; ++i) patterned[i] = (uint8_t)(i * 3u + 1u);
+    memcpy(patterned, &op, 4);
+    memcpy(frame, patterned, sizeof frame);
+    assert(fairplayScopedRpc(&args, frame, kScopedWireFrame) == kIOReturnSuccess);
+    assert(args.structureOutputSize == kScopedWireFrame);        /* in place: 552 bytes back, not 140 */
+    assert(memcmp(out, patterned, kScopedRpcHead) == 0);         /* the header as the caller staged it */
+    assert(memcmp(out + kScopedRpcHead, "OFS1", 4) == 0);
+    assert(memcmp(out + kScopedRpcHead + kScopedSize,
+                  patterned + kScopedRpcHead + kScopedSize,
+                  kScopedWireFrame - 8 - (kScopedRpcHead + kScopedSize)) == 0);   /* the caller's own bytes */
+    memcpy(&payloadLen, out + kScopedWireFrame - 8, 4);
+    memcpy(&status, out + kScopedWireFrame - 4, 4);
+    assert(payloadLen == kScopedSize && status == 0);
+
+    /* Another operation is not a software identity's to answer: it goes to the user-space handler. */
+    const uint32_t otherOp = kScopedRpcOp + 5;
+    memcpy(frame, &otherOp, 4);
+    assert(fairplayScopedRpc(&args, frame, kScopedWireFrame) == (IOReturn)(kSelScopedSign + 1));
+    /* A caller buffer too small to carry the frame back is a defined refusal, never the reopen trigger. */
+    args.structureOutputSize = kScopedWireFrame - 8;
+    memcpy(frame, &op, 4);
+    assert(fairplayScopedRpc(&args, frame, kScopedWireFrame) == kIOReturnNoSpace);
+    return 0;
+}
+EOF
+  "${CXX:-c++}" -std=c++17 -O1 -Wall -Wextra -Werror -I "$t" "$t/test_frame.cpp" -o "$t/test_frame" ||
+    fail "0118: the 552-byte frame's answer does not build"
+  "$t/test_frame" || fail "0118: the 552-byte frame's answer is not what a boot's 552-byte call needs"
+  rm -rf "$t"
+fi
 # The mirrored Rust table agrees with the kernel (the recovered numbers and the kept ones; the names are the
 # same six, so the tuple greps also pin the pairing).
 grep -q 'pub const SCOPED_SIGN: u32 = 21' "$sel" && grep -q 'pub const DEVICE_IDENTITY: u32 = 22' "$sel" \

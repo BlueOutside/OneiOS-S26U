@@ -10,11 +10,12 @@
 //     in AMSUserAgent only when OneiOS's kernel 0118 FairPlayIOKit bridge is absent (or
 //     explicitly requested via ONEIOS_APPLEID_BYPASS_FAIRPLAY=1).
 //   - store role (appstored/itunesstored/AppStore/amsaccountsd/accountsd, from ios-redfin):
-//     SSV FairPlay SAP signing to OneiOS's loopback sapd (http://127.0.0.1:8099/sign, env
-//     ONEIOS_SAPD_URL), one consistent store User-Agent (env ONEIOS_STORE_UA), storefront
-//     suffix normalization (,32 -> ,29) on ACAccount and *.itunes.apple.com response headers,
-//     and the APSR reverse-push disable; the STDRDL/STDQ purchase-download path lands behind
-//     ONEIOS_STORE_DOWNLOAD=1 (opt-in until phone-proven).
+//     SAP signing to OneiOS's loopback sapd (http://127.0.0.1:8099/sign, env
+//     ONEIOS_SAPD_URL) for all three classes the reference proxies (SSVFairPlaySAPSession,
+//     AMSMescalSession, AMSMescalFairPlay), one consistent store User-Agent (env
+//     ONEIOS_STORE_UA), storefront suffix normalization (,32 -> ,29) on ACAccount and
+//     *.itunes.apple.com response headers, and the APSR reverse-push disable; the STDRDL/STDQ
+//     purchase-download path lands behind ONEIOS_STORE_DOWNLOAD=1 (opt-in until phone-proven).
 // Apple-side contracts identified by oosexgang/hakios-xnu-kernel.
 #import "OneiOSAppleID.h"
 #import "AbsintheBag.h"
@@ -55,6 +56,8 @@ static BOOL oneios_fairplay_agent_hooked;
 /* Store hooks (ported from ios-redfin libmescal.m). */
 static IMP oneios_original_ssv_signature_with_data;
 static IMP oneios_original_ssv_sign_data_completion;
+static IMP oneios_original_ams_mescal_sign_data_bag;
+static IMP oneios_original_ams_mescal_fairplay_sign_data;
 static IMP oneios_original_ams_data_task_signpost;
 static IMP oneios_original_ams_data_task_completion;
 static IMP oneios_original_ams_data_task;
@@ -68,6 +71,8 @@ static IMP oneios_original_reverse_push_type;
 static IMP oneios_original_store_protocol_decode;
 static BOOL oneios_ssv_signature_with_data_hooked;
 static BOOL oneios_ssv_sign_data_completion_hooked;
+static BOOL oneios_ams_mescal_sign_data_bag_hooked;
+static BOOL oneios_ams_mescal_fairplay_sign_data_hooked;
 static BOOL oneios_ams_data_task_signpost_hooked;
 static BOOL oneios_ams_data_task_completion_hooked;
 static BOOL oneios_ams_data_task_hooked;
@@ -1424,6 +1429,59 @@ static void oneios_ssv_sign_data_completion(id self, SEL selector, id data,
     });
 }
 
+/* --- AppleMediaServices' two SAP signers -> the same loopback sapd --- */
+/*
+ * The reference (ios-redfin libmescal.m) proxies three signing classes, not one: SSVFairPlaySAPSession
+ * (StoreServices) and AppleMediaServices' AMSMescalSession and AMSMescalFairPlay. AMSURLSession signs an
+ * AMS request through AMSMescalSession, so a shim that hooks only the SSV class leaves every AMS-side
+ * request to the phone's own signing path and sapd never sees the data — the failure looks like a server
+ * refusal, not a missing hook. Both hooks fall back to the original implementation whenever sapd answers
+ * nothing, exactly like the SSV pair above, so a guest without sapd keeps the stock path.
+ */
+static id oneios_ams_mescal_sign_data_bag(id self, SEL selector, id data, id bag,
+                                          NSError *__autoreleasing *error)
+{
+    auto original = reinterpret_cast<id (*)(id, SEL, id, id, NSError *__autoreleasing *)>(
+        oneios_original_ams_mescal_sign_data_bag);
+    NSUInteger inputLength = [data isKindOfClass:NSData.class] ? static_cast<NSData *>(data).length : 0;
+    NSError *sapdError = nil;
+    NSData *signature = oneios_sapd_sign_sync(data, &sapdError);
+    if (signature.length > 0) {
+        os_log(OS_LOG_DEFAULT, "OneiOSAppleID: AMSMescalSession signData %lu B -> sapd %lu B",
+               static_cast<unsigned long>(inputLength), static_cast<unsigned long>(signature.length));
+        if (error)
+            *error = nil;
+        return signature;
+    }
+    os_log_error(OS_LOG_DEFAULT,
+                 "OneiOSAppleID: AMSMescalSession signData %lu B -> sapd unavailable (%{public}@), "
+                 "falling back to native signing",
+                 static_cast<unsigned long>(inputLength), sapdError);
+    return original(self, selector, data, bag, error);
+}
+
+static id oneios_ams_mescal_fairplay_sign_data(id self, SEL selector, id data,
+                                               NSError *__autoreleasing *error)
+{
+    auto original = reinterpret_cast<id (*)(id, SEL, id, NSError *__autoreleasing *)>(
+        oneios_original_ams_mescal_fairplay_sign_data);
+    NSUInteger inputLength = [data isKindOfClass:NSData.class] ? static_cast<NSData *>(data).length : 0;
+    NSError *sapdError = nil;
+    NSData *signature = oneios_sapd_sign_sync(data, &sapdError);
+    if (signature.length > 0) {
+        os_log(OS_LOG_DEFAULT, "OneiOSAppleID: AMSMescalFairPlay signData %lu B -> sapd %lu B",
+               static_cast<unsigned long>(inputLength), static_cast<unsigned long>(signature.length));
+        if (error)
+            *error = nil;
+        return signature;
+    }
+    os_log_error(OS_LOG_DEFAULT,
+                 "OneiOSAppleID: AMSMescalFairPlay signData %lu B -> sapd unavailable (%{public}@), "
+                 "falling back to native signing",
+                 static_cast<unsigned long>(inputLength), sapdError);
+    return original(self, selector, data, error);
+}
+
 /* --- One consistent store User-Agent, with the opt-in STDRDL download rewrite --- */
 static id oneios_maybe_rewrite_store_request(id request)
 {
@@ -1814,9 +1872,15 @@ static BOOL oneios_try_hook(BOOL *allOk, NSError **first, Class target, const ch
 
 BOOL oneios_appleid_activate_store_signing(Class ssvFairPlaySAPSession, NSError **error)
 {
-    if (!ssvFairPlaySAPSession)
+    /* AppleMediaServices' two SAP signers are looked up here, not passed in: only this activator uses
+     * them, and the call site already hands over the one class its SSV pair needs. A guest whose
+     * AppleMediaServices does not carry them simply hooks the SSV class, as before. */
+    Class amsMescalSession = objc_getClass("AMSMescalSession");
+    Class amsMescalFairPlay = objc_getClass("AMSMescalFairPlay");
+    if (!ssvFairPlaySAPSession && !amsMescalSession && !amsMescalFairPlay)
         return YES;
     static const char *const kSignatureArgs[] = {"@", ":", "@", "^@"};
+    static const char *const kBagSignatureArgs[] = {"@", ":", "@", "@", "^@"};
     static const char *const kCompletionArgs[] = {"@", ":", "@", "@"};
     os_unfair_lock_lock(&oneios_appleid_lock);
     BOOL ok = YES;
@@ -1829,6 +1893,15 @@ BOOL oneios_appleid_activate_store_signing(Class ssvFairPlaySAPSession, NSError 
                     sizeof(kCompletionArgs) / sizeof(kCompletionArgs[0]),
                     reinterpret_cast<IMP>(oneios_ssv_sign_data_completion), &oneios_original_ssv_sign_data_completion,
                     &oneios_ssv_sign_data_completion_hooked, @"-[SSVFairPlaySAPSession signData:completionBlock:]");
+    oneios_try_hook(&ok, &first, amsMescalSession, "signData:bag:error:", "@", kBagSignatureArgs,
+                    sizeof(kBagSignatureArgs) / sizeof(kBagSignatureArgs[0]),
+                    reinterpret_cast<IMP>(oneios_ams_mescal_sign_data_bag), &oneios_original_ams_mescal_sign_data_bag,
+                    &oneios_ams_mescal_sign_data_bag_hooked, @"-[AMSMescalSession signData:bag:error:]");
+    oneios_try_hook(&ok, &first, amsMescalFairPlay, "signData:error:", "@", kSignatureArgs,
+                    sizeof(kSignatureArgs) / sizeof(kSignatureArgs[0]),
+                    reinterpret_cast<IMP>(oneios_ams_mescal_fairplay_sign_data),
+                    &oneios_original_ams_mescal_fairplay_sign_data, &oneios_ams_mescal_fairplay_sign_data_hooked,
+                    @"-[AMSMescalFairPlay signData:error:]");
     os_unfair_lock_unlock(&oneios_appleid_lock);
     if (!ok && error)
         *error = first;
@@ -1988,6 +2061,8 @@ void oneios_appleid_reset_for_test(void)
     oneios_fairplay_agent_hooked = NO;
     oneios_original_ssv_signature_with_data = NULL;
     oneios_original_ssv_sign_data_completion = NULL;
+    oneios_original_ams_mescal_sign_data_bag = NULL;
+    oneios_original_ams_mescal_fairplay_sign_data = NULL;
     oneios_original_ams_data_task_signpost = NULL;
     oneios_original_ams_data_task_completion = NULL;
     oneios_original_ams_data_task = NULL;
@@ -2001,6 +2076,8 @@ void oneios_appleid_reset_for_test(void)
     oneios_original_store_protocol_decode = NULL;
     oneios_ssv_signature_with_data_hooked = NO;
     oneios_ssv_sign_data_completion_hooked = NO;
+    oneios_ams_mescal_sign_data_bag_hooked = NO;
+    oneios_ams_mescal_fairplay_sign_data_hooked = NO;
     oneios_ams_data_task_signpost_hooked = NO;
     oneios_ams_data_task_completion_hooked = NO;
     oneios_ams_data_task_hooked = NO;
@@ -2106,7 +2183,8 @@ static void oneios_appleid_apply(void)
             os_log_error(OS_LOG_DEFAULT, "OneiOSAppleID: %{public}@", error);
         }
         if (oneios_active_roles & kOneiOSAppleIDRoleStore) {
-            /* 1. SSV FairPlay SAP signing -> loopback sapd (the Apple ID sign-in gap). */
+            /* 1. SAP signing -> loopback sapd (the Apple ID sign-in and purchase gap): the SSV class plus
+             *    AppleMediaServices' two signers, which the activator looks up itself. */
             error = nil;
             if (!oneios_appleid_activate_store_signing(objc_getClass("SSVFairPlaySAPSession"), &error))
                 os_log_error(OS_LOG_DEFAULT, "OneiOSAppleID: %{public}@", error);
