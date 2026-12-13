@@ -467,23 +467,19 @@ impl Session {
                 .collect::<Vec<_>>()
                 .join(" ");
         }
-        let s26_ultra = config.host.as_ref().is_some_and(|host| host.0.name == "galaxy-s26-ultra");
-        // The S26 Ultra is the board the native bridge is being brought up on (its guest-side ABI is unverified), so its
-        // modem is opt-in per session and never automatic: `s26-cellular=1` is the only way in there, and `native-cellular`
-        // alone does not turn it on — the line below then says so and the session keeps the phone's network path. Every
-        // other board decides by `native-cellular` as before, and `s26-cellular` is inert on it.
-        let native_request = if s26_ultra && config.s26_cellular != Some(true) { None } else { config.native_cellular };
+        let native_request = config.native_cellular_request();
         if native_request != Some(false) {
             let eligibility = super::bridges::native_cellular_host_status(config).and_then(|()| {
-                if s26_ultra && config.s26_cellular != Some(true) {
-                    return Err("the S26 Ultra's modem is per session: s26-cellular=1 (oneios-tool phone conf set s26-cellular=1)");
-                }
-                let supported_build = self.image_set.as_ref().is_some_and(|s| native_cellular_guest_build(&s.build));
+                let supported_build = self.image_set.as_ref().is_some_and(|s| native_cellular_guest_build(&s.build, config.s26_ultra_cellular_profile()));
                 let marker = b"oneios-baseband-abi-v1";
                 let conflicting_kext =
                     kernel.entries.iter().any(|entry| entry.name.starts_with("com.apple.driver.AppleBaseband"));
                 if !supported_build || conflicting_kext || !image.windows(marker.len()).any(|w| w == marker) {
-                    return Err("requires iOS 24A446 or 24B156 and a matching rebuilt baseband kernel without a conflicting kext");
+                    return Err(if config.s26_ultra_cellular_profile() {
+                        "the S26 Ultra experiment requires 24B156 and a matching rebuilt baseband kernel without a conflicting kext"
+                    } else {
+                        "requires iOS 24A446 or 24B156 and a matching rebuilt baseband kernel without a conflicting kext"
+                    });
                 }
                 Ok(())
             });
@@ -495,9 +491,10 @@ impl Session {
                 }
             };
             if !self.bridges.native_cellular_candidate
-                && config.host.as_ref().is_some_and(|host| {
-                    matches!(host.0.name, "galaxy-s24-ultra" | "galaxy-s25-ultra" | "galaxy-s26" | "galaxy-s26-ultra")
-                })
+                && config
+                    .host
+                    .as_ref()
+                    .is_some_and(|host| matches!(host.0.name, "galaxy-s24-ultra" | "galaxy-s25-ultra" | "galaxy-s26"))
             {
                 if let Err(why) = eligibility {
                     logi!("cellular: keeping existing network path ({why})");
@@ -642,7 +639,7 @@ impl Session {
             } else {
                 let o = sensors::Options {
                     hz: config.sensors_hz,
-                    coalesce_motion: config.s24_motion_coalesce(),
+                    coalesce_motion: config.coalesce_motion(),
                     light_index: config.sensors_light.map(|v| v as usize),
                     ..sensors::Options::default()
                 };
@@ -1550,8 +1547,8 @@ fn native_cellular_choice(request: Option<bool>, eligible: Result<(), &'static s
 
 /// Keep the experimental bridge to the two explicit iPhone18,2 guest profiles.
 /// A new OS build needs its userland-to-baseband ABI checked before widening this.
-fn native_cellular_guest_build(build: &str) -> bool {
-    matches!(build, "24A446" | "24B156")
+fn native_cellular_guest_build(build: &str, s26_ultra: bool) -> bool {
+    build == "24B156" || (!s26_ultra && build == "24A446")
 }
 
 #[cfg(test)]
@@ -1568,10 +1565,13 @@ mod native_cellular_tests {
 
     #[test]
     fn native_cellular_allows_pinned_ios_builds_only() {
-        assert!(native_cellular_guest_build("24A446"));
-        assert!(native_cellular_guest_build("24B156"));
+        assert!(native_cellular_guest_build("24A446", false));
+        assert!(native_cellular_guest_build("24B156", false));
+        assert!(native_cellular_guest_build("24B156", true));
+        assert!(!native_cellular_guest_build("24A446", true));
         for other in ["", "20F66", "24B157", "24A445"] {
-            assert!(!native_cellular_guest_build(other));
+            assert!(!native_cellular_guest_build(other, false));
+            assert!(!native_cellular_guest_build(other, true));
         }
     }
 }

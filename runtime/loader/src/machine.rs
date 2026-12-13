@@ -248,16 +248,8 @@ pub struct Machine {
     /// holds only this property (no compatible: nothing matches it). None: no /baseband, as before.
     pub imei: Option<String>,
     pub native_cellular: bool,
-    /// `/baseband` as Apple's own V54AP tree carries it, for a board whose guest is meant to run a modem (xnuhost
-    /// sets it for the S26 Ultra when the native radio is on): `imeisv` 14, `device-imei` (32 zero bytes when no IMEI
-    /// was given, as an iPhone whose IMEI is not fused has it), `smc-thermal-report-version`, the backpowering counts,
-    /// the PPM budgets, `supports-cpms-via-spmi`, `default-options` and `config`, byte for byte from
-    /// `out/kernel-inputs/*/devicetree.bin` `/baseband`. The phandle-valued properties (`baseband-heb`,
-    /// `baseband-idc`, `interrupt-parent`, `interrupts`, `AAPL,phandle`) and the `function-*` SMC descriptors are left
-    /// out — they name nodes this board does not have, and a dangling phandle is worse than an absent property — and
-    /// `region-sku` is a placeholder the boot fills from syscfg. False: the four-property node the S24 and S25 Ultra
-    /// have booted with.
-    pub baseband_apple_node: bool,
+    /// The opt-in S26 Ultra variant of the guest baseband descriptor.
+    pub s26_baseband_node: bool,
     /// /product udid-version (24A446 V54's is 2: MobileGestalt's UniqueDeviceID is then CHIPID-ECID; without it adid
     /// and MobileGestaltHelper log `missing value for property udid-version`). None: no property, as before.
     pub udid_version: Option<u32>,
@@ -360,7 +352,7 @@ impl Default for Machine {
             mlb_serial_number: None,
             imei: None,
             native_cellular: false,
-            baseband_apple_node: false,
+            s26_baseband_node: false,
             udid_version: None,
             model_number: None,
             production_fuses: false,
@@ -893,51 +885,35 @@ impl Machine {
             0
         };
         self.product(root.add("product"), id_product, cameras);
-        // /baseband: the node an iPhone keeps its IMEI in (xnuhost's identity-imei=), and with the native radio
-        // (xnuhost's native-cellular=) also the node launchd's `_LimitLoadToDeviceTree baseband` needs to load
-        // com.apple.CommCenter.plist instead of the non-cellular job. One node, whether or not an IMEI was given.
-        if self.native_cellular {
-            let bb = root.add("baseband");
-            bb.put_str("compatible", "baseband,n41");
-            bb.put_str("device_type", "baseband");
-            bb.put_u32("class", 3);
-            // Apple's V54AP node says 14; a board that booted with the four-property node keeps the 13.
-            bb.put_u32("imeisv", if self.baseband_apple_node { 14 } else { 13 });
-            if self.baseband_apple_node {
-                self.baseband_apple(bb);
-            }
-            match self.imei.as_deref().and_then(imei_property) {
-                Some(p) => bb.put("device-imei", p),
-                None if self.baseband_apple_node => bb.put("device-imei", [0u8; 32]),
-                None => {}
-            }
-        } else if let Some(p) = self.imei.as_deref().and_then(imei_property) {
-            // Without the native radio: the IMEI property alone, as before (no compatible: nothing matches it).
-            root.add("baseband").put("device-imei", p);
-        }
+        self.baseband(&mut root);
         self.arm_io(root.add("arm-io"), cameras)?;
         Ok(root)
     }
 
-    /// `/baseband`'s properties beyond the four, byte for byte from the iPhone18,2 V54AP tree (24B156's
-    /// `devicetree.bin`): what describes the baseband itself. Nothing in this tree reads them; a daemon or kext that
-    /// expects an iPhone's node finds Apple's values instead of nothing.
-    fn baseband_apple(&self, bb: &mut Node) {
-        bb.put_u32("smc-thermal-report-version", 2);
-        bb.put_u32("backpowering-pin-count", 0);
-        bb.put_u32("backpowering-alias-count", 1);
-        bb.put_str("backpowering-alias0", "function-coredump");
-        bb.put_u32("ppm-idle-budget", 0xa);
-        bb.put_u32("ppm-low-budget", 1);
-        bb.put_u32("ppm-max-budget", 0x2710);
-        bb.put_u32("supports-cpms-via-spmi", 1);
-        bb.put_u32("default-options", 4);
-        // `config`, 40 bytes: ten little-endian words, as the tree carries them.
-        let mut config = [0u8; 40];
-        for (i, word) in [0xfa_u32, 0x1f4, 0, 0x3e8, 0x64, 0x64, 0, 0, 0, 0x64].iter().enumerate() {
-            config[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    fn baseband(&self, root: &mut Node) {
+        let imei = self.imei.as_deref().and_then(imei_property);
+        if !self.native_cellular && imei.is_none() {
+            return;
         }
-        bb.put("config", config);
+        let bb = root.add("baseband");
+        if self.native_cellular {
+            bb.put_str("compatible", "baseband,n41");
+            bb.put_str("device_type", "baseband");
+            bb.put_u32("class", 3);
+            bb.put_u32("imeisv", if self.s26_baseband_node { 14 } else { 13 });
+            if self.s26_baseband_node {
+                // Only scalar compatibility properties: this virtual board has no Apple GPIO, SMC,
+                // power-controller links, or firmware configuration blob to import.
+                bb.put_u32("smc-thermal-report-version", 2);
+                bb.put_u32("backpowering-pin-count", 0);
+                bb.put_u32("default-options", 4);
+            }
+        }
+        if let Some(value) = imei {
+            bb.put("device-imei", value);
+        } else if self.native_cellular && self.s26_baseband_node {
+            bb.put("device-imei", [0u8; 32]); // No real handset identifier requested from Android.
+        }
     }
 
     fn chosen(&self, chosen: &mut Node) -> Result<(), Error> {
@@ -1479,6 +1455,33 @@ mod memory_class_tests {
         // The default is off (no test of this crate sets the variable).
         assert!(std::env::var_os(MEMORY_CLASS_ENV).is_none());
         assert_eq!(Machine::default().memory_class, MemoryClass::Off);
+    }
+
+    #[test]
+    fn s26_baseband_is_gated_and_uses_one_node_without_host_identity() {
+        let mut m = Machine { s26_baseband_node: true, ..Default::default() };
+        let mut root = Node::new("device-tree");
+        m.baseband(&mut root);
+        assert!(root.children.is_empty());
+
+        m.native_cellular = true;
+        m.baseband(&mut root);
+        assert_eq!(root.children.len(), 1);
+        let node = &root.children[0];
+        assert_eq!(node.name(), b"baseband");
+        assert_eq!(node.get("compatible").and_then(|p| p.str()), Some("baseband,n41"));
+        assert_eq!(node.get("imeisv").and_then(|p| p.u32()), Some(14));
+        assert_eq!(node.get("device-imei").unwrap().value, [0u8; 32]);
+        assert!(node.get("interrupt-parent").is_none());
+        assert!(node.get("config").is_none());
+
+        let mut root = Node::new("device-tree");
+        m.s26_baseband_node = false;
+        m.imei = Some("000000000000000".into());
+        m.baseband(&mut root);
+        assert_eq!(root.children.len(), 1);
+        assert_eq!(root.children[0].get("imeisv").and_then(|p| p.u32()), Some(13));
+        assert_eq!(root.children[0].get("device-imei").unwrap().value[0], b'0');
     }
 
     /// Off (the default): no property and the same tree, so the S24 Ultra's /product and identity hash stay as they

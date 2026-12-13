@@ -44,9 +44,10 @@ and is cleared on display-off; SSC event timestamps are used to reject older
 accelerometer observations, not as the host's clock. ALS, barometer and proximity
 callbacks stay event-driven. This changes guest delivery pressure, not the hub's actual
 interrupt/wakeup rate: the existing SSC wake-up mode and wire requests are preserved
-until on-device batching is validated. `s24-motion-coalesce=0` no longer turns the
-cadence off (it is what the S26 Ultra's first session exposed, below); the switch stays
-so that xnuhost's flag keeps parsing.
+until on-device batching is validated. `s24-motion-coalesce=` and `motion-coalesce=` no
+longer turn the cadence off (it is what the S26 Ultra's first session exposed, below);
+both keys stay so that a session config naming them keeps parsing, and neither restores
+one offer per hub sample.
 
 ### The S26 Ultra's 240 Hz (2026-12-11, runtime 0.1.80, SM-S948B, iOS 27.2.1 24B156)
 
@@ -189,7 +190,10 @@ device's (`DroidVMMotionHid.inc`: 256 per g, 16 per deg/s); the magnetometer's a
   the guest's motion device`, or `sensors: motion: not given to the guest: KERNEL has com.apple.driver.AppleSPU, whose
   AppleSPUHIDDevice would clash with the kernel's (v0.1.29's panic); prelink it again. The light sensor only` (a collection
   prelinked before 2026-11-25's roots: `docs/hardware.md` 7i, "Motion").
-- `sensors: light N: SUID "name" (vendor) ...: used`: each light sensor the hub has.
+- `sensors: light N: SUID "name" (vendor) ...: used`: each light sensor the hub has. The hub pads some strings (name,
+  vendor, data type) with NULs C style (`"STK33F11 Light\0"`); `sns::c_text` cuts them at the first NUL. Until 2026-12-12
+  the NULs reached `xnuhost.log` (14 per session on the S24 Ultra), and the tracker's redaction then refused the whole
+  log as binary.
 - `sensors: streaming: accelerometer, gyroscope, magnetometer, light (paused while iOS's display is off)`.
 - `sensors: paused: iOS's display is off, every stream stopped on the hub` / `sensors: resumed: ...`.
 - Every 60 s: `sensors: 60 s: accelerometer N, gyroscope N, magnetometer N samples; N motion frames to the guest at

@@ -3267,22 +3267,20 @@ the "low volume". iOS's own volume could not lower or raise it (above).
   step's gain (a Q16 table, 480 multiplies, nothing at 0 dB) before the transport. It starts at 0 dB; iOS sets its
   own level at its start. Log: `DroidVMAudio: speaker volume N of 128 (-X.Y dB, gain N of 65536), change N: iOS's
   volume, applied here (the host plays at full scale)` (the first 16 changes, then every 64th).
-- **The host at the pin** (`runtime/bridges/audio/aaudio_helper.rs`, `runtime/bridges/README.md`): at the speaker's
-  first open the helper sets the audio policy's index of USAGE_MEDIA on the speaker to a pin through
+- **The host at full scale** (`runtime/bridges/audio/aaudio_helper.rs`, `runtime/bridges/README.md`): at the speaker's
+  first open the helper sets the audio policy's index of USAGE_MEDIA on the speaker to its maximum through
   libaudioclient's `AudioSystem` (the call AudioService makes; looked up by mangled name, the Android 16 form with
-  `muted` first), and sets the index it found back when it ends (xnuhost closes its socket). One UI's saved volume is
-  in system_server's settings and is not written. [I] If the return kills the namespace before the helper ends,
-  system_server's AudioService sets every saved index again as it starts (AOSP's `checkAllAliasStreamVolumes`; not
-  read in One UI's build). The pin is `ONEIOS_AUDIO_HOST_VOLUME`: unset, empty or `max` is the top of the scale (the
-  2026-11-22 path), `N%` that share of it, `N` an index, `keep` leaves One UI's index alone; anything else is the top
-  (a typo never mutes the phone). system_server running (`bridgectl audio` beside One UI) is never touched. Only the
-  speaker device (`AUDIO_DEVICE_OUT_SPEAKER`): a headset keeps One UI's index. Log: `oneios-audio: host volume: One
-  UI's media volume on the speaker was index N of M; set to T (<how>) for the session`.
-- **The top of the scale is the phone's own loudness** (2026-12-12, S26 Ultra): with the guest's curve at -11.1 dB
-  (step 57 of 128) the owner's session was still "way too loud", because One UI's top media index on this speaker is
-  far past an iPhone's. The `galaxy-s26-ultra` row therefore pins `ONEIOS_AUDIO_HOST_VOLUME=60%` (index 9 of 15 on
-  this phone's scale, about -8 dB below its top) and iOS's curve works from there. No other row sets it: every other
-  device keeps the top of its scale.
+  `muted` first), and restores the original index on socket closure or a handled termination signal. A failed
+  AudioSystem request is retried at the next speaker open. One UI's saved volume is not written. SIGKILL cannot
+  run cleanup. `ONEIOS_AUDIO_HOST_VOLUME`: unset, or any value other than `keep`, pins the top of the scale (the
+  2026-11-22 path; the `N%`/index forms are no longer read); `keep`, or system_server running (`bridgectl audio`
+  beside One UI): not touched. Only the speaker device (`AUDIO_DEVICE_OUT_SPEAKER`): a headset keeps One UI's index.
+
+**S26 Ultra volume repair (host-tested, not phone-booted):** the guest accepts both scalar and list
+Speaker volume requests without changing the microphone path. Confirm on SM-S948B / 24B156 that
+`DroidVMAudio: speaker volume N of 128` follows the slider and
+`host volume: ... put back to index N of M (status 0)` appears on return.
+Adapted from [BlueOutside's audio fix](https://github.com/BlueOutside/OneiOS-S26U/commit/2ac379c576fce337a533994906587161216c4ebe).
 
 **The volume keys:** they go backboardd -> SpringBoard -> MediaExperience's volume up/down -> the same VAD volume set
 that threw; `Volume button client session: None` is normal (no app claimed the buttons). [I] With the control the
@@ -3361,8 +3359,11 @@ volume about `-16.x dB` and at half about `-9.0 dB`; iOS's log (`ioslog --proc a
 with dB range {-36, 0}`; by ear the middle of the slider clearly louder than before and the bottom steps still quiet;
 `oneios-audio-curve=0` gives the old `-29.0 dB` at step 70 again.
 
-**2026-12-12, the curve's depth (`oneios-audio-curve-db`).** The SM-S948B's session showed the curve working and still
-too loud: the keys moved the step (`speaker volume 128 -> 64 -> 57 of 128`, `0 refused`) and the host's `guest PCM peak`
+**2026-12-12, the curve's depth (`oneios-audio-curve-db`).** Superseded by the #286 merge: `staged/audio.rs` in this tree
+is upstream's, which has no depth argument, so `oneios-audio-curve-db` is not read and
+`the_curves_depth_is_a_boot_argument` is gone; re-applying it means putting the depth back on upstream's curve and
+regenerating `golden/synthetic/audio.out` and `golden/staged.sha256`. The SM-S948B's session showed the curve working and
+still too loud: the keys moved the step (`speaker volume 128 -> 64 -> 57 of 128`, `0 refused`) and the host's `guest PCM peak`
 followed it (8026 -> 2680 of 32768, the -11.1 dB the table has at step 57), but -9.0 dB at half volume and -15.5 dB at
 the slider's floor (step 44) are far past an iPhone's speaker at the same slider position, and the owner heard the
 bottom of the scale as "way too loud at 1%". The depth is now a boot argument, `oneios-audio-curve-db=N` (12..90,
@@ -5539,6 +5540,11 @@ The research behind it: `docs/ports-2026-11-25-hw.md` sections 1 and 2.
     preventing SPU ALS auto-brightness.
   - `ak0991x` streamed at 50 Hz (3000 samples/min) because asking for 25 Hz forced the hardware up to its next rate above
     25 Hz; `pick_rate()` in `sns.rs` now picks the highest supported rate `<= target` (20 Hz on `ak0991x`).
+- The hub NUL-pads the names and vendors it reports (`"STK33F11 Light\0" (Sensortek\0)`, `"lsm6dsv\0"`): xnuhost
+  printed them as is, 14 NULs in every session's `sensors:` lines, and the OneOS app's "Send to iOSOnAnd tracker" then
+  failed (`xnuhost-session.log cannot be safely redacted as a distinct UTF-8 log`). Fixed 2026-12-12: `sns::c_text`
+  ends a hub string at its first NUL, and the log bundle drops stray NULs (tools/oneios-tool/README.md, log-bundle).
+  Host-tested; not yet phone-booted.
   - Transient SEE error events `6` (`NOT_AVAILABLE`) and `4` (`INVALID_STATE`) are now logged with human-readable names.
 
 ### iOS did not use the motion sensors: no `/product product-id` (fix/storefront-service-startup, 2026-12-06; built, not booted)
@@ -5635,6 +5641,15 @@ limits scaled to the host panel's 500 nits; a brightness default, so with an A/B
   no more. The S24 Ultra keeps 50. Not booted. Left: demand-driven reports (none while no client set a report
   interval), which needs a Report Interval feature in the motion devices' descriptors (`DroidVMMotionHid.inc`).
 
+**S23 and S26 Ultra motion cadence candidate.** [Issue #281](https://github.com/akshaynexus/OneiOS/issues/281) and
+[BlueOutside's S26 Ultra capture](https://github.com/BlueOutside/OneiOS/commit/7322048779af2e7d5482dea678d5cd62cea4d8fe)
+show more than 11,000 rejected guest motion deliveries per minute. This adapts the fork's pacing idea using the existing
+S24 cadence, but does not change the default on the two untested phones. Set `motion-coalesce=1` with
+`oneios-tool phone conf set motion-coalesce=1` on SM-S911B or SM-S948B; set `0` to restore legacy delivery. The hub
+requests, touch, and on-change sensors are unchanged. Host-tested only. With the same image, runtime options and workload,
+compare the `sensors: 60 s` frame/drop/coalesced counters and rotate the device before and after display sleep,
+then compare `frame:`, `touch:` and `thermal:` lines. The S23 boot or GPU issue is not established as fixed.
+
 ### iOS (`kernel/patches/oneios-hosted/hid`, `drivers/brightness`)
 
 - Motion (`oneios-motion=MASK`): UniXNU-droidvm's `AppleSPUHIDDevice`s (proven on iPadOS 27 24A446 there: locationd and
@@ -5704,3 +5719,7 @@ host whose cores are all P but of different speeds lends its slowest cores to th
 read-only phone probe (`tools/probe/s25-probe.sh`), and — for the S25 Ultra (SM-S938, pa3q) — the Adreno 830 fence
 default (`0007-a830`), `virgl_fence_table_init`, the host profile, `scripts/port/verify-host.sh`,
 `scripts/phone/ssh-forward.sh` and the guest shell builders ([s25.md](s25.md), "Galaxy S25 Ultra"). The S24 Ultra sections above stay as they were.
+
+### S26 Ultra baseband experiment
+
+The SM-S948B can explicitly request the existing native modem bridge under the [cellular experiment](cellular.md#opt-in-native-radio-on-the-galaxy-s26-ultra). The bridge and earlier sound, calls, and data limitations on untested hardware are unchanged.

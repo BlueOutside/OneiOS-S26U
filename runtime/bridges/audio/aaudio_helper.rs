@@ -40,7 +40,7 @@
 //!
 //! Volume (2026-11-22): iOS's volume is applied in the guest (the Speaker's hardware volume control); the helper sets
 //! One UI's media index on the speaker to its maximum for its run and back at its end (host_volume_full below).
-//! The way back (fix-audio-volume-restore, 2026-12-12): the index is put back on every exit path, a SIGTERM included (the
+//! The way back (fix-audio-volume-restore, 2026-12-12): the index is put back on normal and handled-signal exits (the
 //! handler sets a flag; the receive loop leaves through the tail that restores it), and a pin the audio policy did not
 //! answer when the speaker opened is asked for again at the next open rather than given up for the run.
 //!
@@ -669,52 +669,13 @@ impl Dir {
 /// One UI's media volume on the speaker, as the helper found and changed it.
 #[derive(Clone, Copy, Debug, Default)]
 struct HostVolume {
-    /// Settled for this run: pinned, already at the target, or deliberately left alone (ONEIOS_AUDIO_HOST_VOLUME=keep,
+    /// Settled for this run: pinned, already at the maximum, or deliberately left alone (ONEIOS_AUDIO_HOST_VOLUME=keep,
     /// system_server running, the AudioSystem calls missing). A pin the audio policy did not answer stays unsettled, so
     /// the next speaker open asks again (fix-audio-volume-restore, 2026-12-12).
     done: bool,
     changed: bool,
     found: i32,
     max: i32,
-}
-
-/// Where the helper pins One UI's media index on the speaker, from `ONEIOS_AUDIO_HOST_VOLUME` (a device row's `env`,
-/// or the shell): `max` (unset: the top of the scale, the path since 2026-11-22), `keep` (untouched), `N%` of the top,
-/// or an index `N`. The top of the scale is the phone's own loudness, and it is much louder than an iPhone's: the S26
-/// Ultra's row pins 60% so iOS's curve has a usable range (2026-12-12, "way too loud by default" at step 128, with the
-/// engine's -11.1 dB at step 57 still too loud).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum HostVolumePin {
-    Max,
-    Keep,
-    Percent(i32),
-    Index(i32),
-}
-
-fn host_volume_pin() -> HostVolumePin {
-    host_volume_pin_of(std::env::var("ONEIOS_AUDIO_HOST_VOLUME").ok().as_deref())
-}
-
-fn host_volume_pin_of(value: Option<&str>) -> HostVolumePin {
-    let Some(value) = value else { return HostVolumePin::Max };
-    let v = value.trim();
-    if v.eq_ignore_ascii_case("keep") {
-        return HostVolumePin::Keep;
-    }
-    if v.is_empty() || v.eq_ignore_ascii_case("max") {
-        return HostVolumePin::Max;
-    }
-    if let Some(percent) = v.strip_suffix('%').and_then(|p| p.trim().parse::<i32>().ok()) {
-        return HostVolumePin::Percent(percent.clamp(0, 100));
-    }
-    if let Ok(index) = v.parse::<i32>() {
-        return HostVolumePin::Index(index.max(0));
-    }
-    eprintln!(
-        "oneios-audio: host volume: ONEIOS_AUDIO_HOST_VOLUME={v} is none of keep, max, N% or an index: the top of the \
-         scale is used"
-    );
-    HostVolumePin::Max
 }
 
 /// The helper: its socket, AAudio, the two directions and the ring.
@@ -1099,16 +1060,14 @@ impl Helper {
     // The speaker stream is usage MEDIA, so AudioFlinger plays it at One UI's media volume of the speaker: the index the
     // audio policy had when system_server stopped (nothing changes it in a session). That was the "low volume" of the
     // 2026-11-22 report, and iOS's own volume could not change anything. iOS's volume is now applied in the guest, so
-    // the host plays at the pin: at the speaker's first open the helper sets the audio policy's index of USAGE_MEDIA on
-    // the speaker, through libaudioclient's AudioSystem (only the policy's live index changes, One UI's saved volume is
-    // in system_server's settings and is not touched), and sets the index it found back when it ends. The pin is
-    // ONEIOS_AUDIO_HOST_VOLUME (see HostVolumePin): the top of the scale by default, 60% on the S26 Ultra whose top is
-    // far past an iPhone's. [I] When the return kills the namespace instead, system_server's AudioService sets every
-    // saved index again as it starts. The functions are looked up by their mangled names, which carry the parameter
-    // types, so a build whose signature differs is not called. ONEIOS_AUDIO_HOST_VOLUME=keep: not touched (the path
-    // before 2026-11-22).
+    // the host plays at full scale: at the speaker's first open the helper sets the audio policy's index of USAGE_MEDIA
+    // on the speaker to its maximum, through libaudioclient's AudioSystem (only the policy's live index changes, One
+    // UI's saved volume is in system_server's settings and is not touched), and sets the index it found back when it
+    // ends. [I] When the return kills the namespace instead, system_server's AudioService sets every saved index again
+    // as it starts. The functions are looked up by their mangled names, which carry the parameter types, so a build
+    // whose signature differs is not called. ONEIOS_AUDIO_HOST_VOLUME=keep: not touched (the path before 2026-11-22).
 
-    /// At the speaker's opens until it settles: One UI's media index on the speaker to the pin. A pin the audio
+    /// At the speaker's opens until it settles: One UI's media index on the speaker to its maximum. A pin the audio
     /// policy did not answer (system_server's audioserver still coming up, a refused set) is asked for again at the next
     /// open instead of being given up for the run (fix-audio-volume-restore, 2026-12-12).
     fn host_volume_full(&self) {
@@ -1116,8 +1075,7 @@ impl Helper {
         if hv.done {
             return;
         }
-        let pin = host_volume_pin();
-        if pin == HostVolumePin::Keep {
+        if std::env::var("ONEIOS_AUDIO_HOST_VOLUME").is_ok_and(|v| v == "keep") {
             hv.done = true;
             eprintln!(
                 "oneios-audio: host volume: kept (ONEIOS_AUDIO_HOST_VOLUME=keep): the speaker plays at One UI's media \
@@ -1157,34 +1115,27 @@ impl Helper {
         }
         hv.found = index;
         hv.max = max;
-        let (target, how) = match pin {
-            HostVolumePin::Max => (max, "the top of the scale".to_string()),
-            HostVolumePin::Percent(p) => (((i64::from(max) * i64::from(p) + 50) / 100) as i32, format!("{p}% of it")),
-            HostVolumePin::Index(i) => (i.min(max), format!("index {i}")),
-            HostVolumePin::Keep => unreachable!("keep returns above"),
-        };
-        let target = target.clamp(0, max);
-        if index == target {
+        if index >= max {
             hv.done = true;
             eprintln!(
-                "oneios-audio: host volume: One UI's media volume on the speaker is already at the target (index {index} \
-                 of {max}, {how}): the stream plays at that level, iOS's volume is the one that counts"
+                "oneios-audio: host volume: One UI's media volume on the speaker is at its maximum (index {index}): the \
+                 stream plays at full scale, iOS's volume is the one that counts"
             );
             return;
         }
-        let rc = self.aaudio.set_volume_index(target);
+        let rc = self.aaudio.set_volume_index(max);
         if rc != 0 {
             eprintln!(
-                "oneios-audio: host volume: One UI's media volume on the speaker was index {index} of {max}; set to \
-                 {target} ({how}) refused (status {rc}), asked again at the next open"
+                "oneios-audio: host volume: One UI's media volume on the speaker was index {index} of {max}; set to the \
+                 maximum refused (status {rc}), asked again at the next open"
             );
             return;
         }
         hv.changed = true;
         hv.done = true;
         eprintln!(
-            "oneios-audio: host volume: One UI's media volume on the speaker was index {index} of {max}; set to {target} \
-             ({how}) for the session: the stream plays at that level, iOS's volume is the one that counts (One UI's \
+            "oneios-audio: host volume: One UI's media volume on the speaker was index {index} of {max}; set to the \
+             maximum for the session: the stream plays at full scale, iOS's volume is the one that counts (One UI's \
              saved volume is not changed; the index is put back when the helper ends)"
         );
     }
@@ -2454,7 +2405,7 @@ impl Helper {
             // fix-audio-volume-restore (2026-12-12): a SIGTERM leaves here, through the tail that puts One UI's media
             // index back (catch_termination). Read first, so a signal that arrived while the loop was busy is not lost.
             if terminated() {
-                eprintln!("oneios-audio: SIGTERM: leaving; One UI's media volume is put back");
+                eprintln!("oneios-audio: termination requested: leaving; One UI's media volume is put back");
                 break;
             }
             let reopen = self.ring().reopen;
@@ -2568,8 +2519,6 @@ pub fn main_with(args: &[String], aaudio: Arc<dyn AAudio>) -> i32 {
         eprintln!("usage: oneios-audio SOCKET_FD (started by xnuhost)");
         return 2;
     }
-    // SAFETY: plain prctl(2): this process gets SIGTERM when xnuhost ends.
-    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) };
     // fix-audio-volume-restore (2026-12-12): that SIGTERM, and any other request to leave, must not kill this process
     // with One UI's media index still at the maximum the pin set: the flag it sets is the receive loop's way out.
     if !catch_termination() {
@@ -2578,6 +2527,8 @@ pub fn main_with(args: &[String], aaudio: Arc<dyn AAudio>) -> i32 {
              process is killed"
         );
     }
+    // SAFETY: install the handler first, then request SIGTERM when xnuhost ends.
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) };
     let fd: i32 = xh_core::parse::leading_i64(&args[1], 10).map_or(0, |(v, _)| v as i32);
     // SAFETY: the descriptor xnuhost handed this process (its end of the pair), owned from here.
     let sock = unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) };
@@ -2870,50 +2821,5 @@ mod playback_fix_tests {
         r.continuous = false;
         assert!(!r.maybe_proactive_raise(0.040, low, low, t0 + 0.300));
         assert_eq!(r.target, ms_frames(20));
-    }
-}
-
-#[cfg(test)]
-mod host_volume_pin_tests {
-    use super::*;
-
-    /// ONEIOS_AUDIO_HOST_VOLUME: unset/empty/max is the top of the scale (the path since 2026-11-22), keep leaves One
-    /// UI's index alone, N% takes that share of the top (the S26 Ultra's row: 60%), N an index, and anything else falls
-    /// back to the top rather than muting the phone by accident.
-    #[test]
-    fn the_pin_is_parsed() {
-        for unset in [None, Some(""), Some("max"), Some(" MAX ")] {
-            assert_eq!(host_volume_pin_of(unset), HostVolumePin::Max, "{unset:?}");
-        }
-        assert_eq!(host_volume_pin_of(Some("keep")), HostVolumePin::Keep);
-        assert_eq!(host_volume_pin_of(Some("Keep")), HostVolumePin::Keep);
-        assert_eq!(host_volume_pin_of(Some("60%")), HostVolumePin::Percent(60));
-        assert_eq!(host_volume_pin_of(Some(" 35 % ")), HostVolumePin::Percent(35));
-        assert_eq!(host_volume_pin_of(Some("0%")), HostVolumePin::Percent(0));
-        assert_eq!(host_volume_pin_of(Some("140%")), HostVolumePin::Percent(100));
-        assert_eq!(host_volume_pin_of(Some("9")), HostVolumePin::Index(9));
-        assert_eq!(host_volume_pin_of(Some(" 0 ")), HostVolumePin::Index(0));
-        assert_eq!(host_volume_pin_of(Some("loud")), HostVolumePin::Max);
-        assert_eq!(host_volume_pin_of(Some("60%%")), HostVolumePin::Max);
-    }
-
-    /// The target on a 15-step scale: 60% of it is index 9 by rounding, an index is clamped to the top, and 0% is
-    /// really 0 (a deliberate mute, not a parse failure).
-    #[test]
-    fn the_target_is_a_share_of_the_scale() {
-        let target = |pin| {
-            match pin {
-                HostVolumePin::Max => 15,
-                HostVolumePin::Percent(p) => ((i64::from(15) * i64::from(p) + 50) / 100) as i32,
-                HostVolumePin::Index(i) => i.min(15),
-                HostVolumePin::Keep => unreachable!(),
-            }
-            .clamp(0, 15)
-        };
-        assert_eq!(target(host_volume_pin_of(Some("60%"))), 9);
-        assert_eq!(target(host_volume_pin_of(Some("100%"))), 15);
-        assert_eq!(target(host_volume_pin_of(Some("0%"))), 0);
-        assert_eq!(target(host_volume_pin_of(Some("99"))), 15);
-        assert_eq!(target(host_volume_pin_of(None)), 15);
     }
 }

@@ -92,9 +92,6 @@ uint32_t oneios_audio_curve = 1;
 // OneiOS (oneios-audio-zero-step): step floor silenced to gain 0 (default 0: only step 0 is silent;
 // oneios-audio-zero-step=N silences steps 0..N under either oneios-audio-curve=0 or 1).
 uint32_t oneios_speaker_zero_step = 0;
-// OneiOS (oneios-audio-curve-db): how deep the curve's dB goes (oneios-audio-curve-db=N; 36 is the measured
-// curve, 0 dB at step 128 and -36 dB at step 0; 60 is -15 dB at half and -58 dB at the slider's floor).
-uint32_t oneios_audio_curve_db = 36;
 volatile uint32_t oneios_speaker_db10;
 // OneiOS (fix-audio-late): oneios-audio-rt (the engines' threads realtime, their wait without slop) and the lateness counters.
 uint32_t oneios_audio_rt = 1;
@@ -234,10 +231,9 @@ uint32_t DroidVMAudioDevice::oneiosSetVolume(uint64_t value, IORegistryEntry *cl
         const uint32_t down = oneios_speaker_db10;   // OneiOS (fix-audio-curve): tenths of a dB below 0 dB
         if (n <= 16 || n % 64 == 0)
             IOLog("DroidVMAudio: speaker volume %u of %u (%s%u.%u dB, gain %u of 65536), change %u: iOS's volume, applied here "
-                  "(the host plays at full scale; curve %s, %u dB deep)\n", v, (unsigned)OneiosVolumeSteps, oneios_speaker_gain == 0 ? "silent, -" : down ? "-" : "",
+                  "(the host plays at full scale; curve %s)\n", v, (unsigned)OneiosVolumeSteps, oneios_speaker_gain == 0 ? "silent, -" : down ? "-" : "",
                   down / 10, down % 10, oneios_speaker_gain, n,
-                  oneios_audio_curve ? "sheng x (1 - v/128)^2, oneios-audio-curve=1" : "linear, oneios-audio-curve=0",
-                  oneios_audio_curve ? oneios_audio_curve_db : 64U);
+                  oneios_audio_curve ? "sheng: -36 dB x (1 - v/128)^2, oneios-audio-curve=1" : "linear -64..0 dB, oneios-audio-curve=0");
     }
     return v;
 }
@@ -360,11 +356,6 @@ uint32_t DroidVMAudioDevice::oneiosSetMicVolume(uint64_t value, IORegistryEntry 
     // OneiOS (oneios-audio-zero-step): default 0 (only step 0 silent); clamped to 0..127 so full volume stays audible.
     PE_parse_boot_argn("oneios-audio-zero-step", &oneios_speaker_zero_step, sizeof(oneios_speaker_zero_step));
     if (oneios_speaker_zero_step >= OneiosVolumeSteps) oneios_speaker_zero_step = OneiosVolumeSteps - 1;
-    // OneiOS (oneios-audio-curve-db): the curve's depth, clamped 12..90 so a typo can neither leave the 0.5 dB
-    // table's range nor silence the phone.
-    PE_parse_boot_argn("oneios-audio-curve-db", &oneios_audio_curve_db, sizeof(oneios_audio_curve_db));
-    if (oneios_audio_curve_db < 12) oneios_audio_curve_db = 12;
-    if (oneios_audio_curve_db > 90) oneios_audio_curve_db = 90;
     droidvm_audio_stage = 3;
 // (before anchor 32)
     droidvm_audio_stage = 4;
@@ -415,18 +406,8 @@ const uint16_t oneios_volume_db10_sheng[OneiosVolumeSteps + 1] = {   // tenths o
     6, 5, 4, 4, 3, 3, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0,
     0,
 };
-uint32_t oneiosDb10(uint32_t v) {
-    if (!oneios_audio_curve) return (OneiosVolumeSteps - v) * 5;
-    const uint32_t base = oneios_volume_db10_sheng[v];
-    return oneios_audio_curve_db == 36 ? base : base * oneios_audio_curve_db / 36;
-}
-uint32_t oneiosGain(uint32_t v) {
-    if (v <= oneios_speaker_zero_step) return 0;
-    if (!oneios_audio_curve) return oneios_volume_gain[v];
-    if (oneios_audio_curve_db == 36) return oneios_volume_gain_sheng[v];
-    const uint32_t db10 = oneiosDb10(v);
-    return oneios_volume_gain[db10 >= 640 ? 0 : OneiosVolumeSteps - db10 / 5];
-}
+uint32_t oneiosGain(uint32_t v) { return v <= oneios_speaker_zero_step ? 0 : (oneios_audio_curve ? oneios_volume_gain_sheng[v] : oneios_volume_gain[v]); }
+uint32_t oneiosDb10(uint32_t v) { return oneios_audio_curve ? oneios_volume_db10_sheng[v] : (OneiosVolumeSteps - v) * 5; }
 OSArray *oneiosControls(bool volume) {
     OSArray *list = OSArray::withCapacity(1);
     if (!list || !volume) return list;
@@ -443,12 +424,10 @@ OSArray *oneiosControls(bool volume) {
         setNumber(c, "minimum value", 0);
         setNumber(c, "maximum value", OneiosVolumeSteps);
         setNumber(range, "start int value", 0);
-        // OneiOS (fix-audio-curve): the curve's ends over 128 even steps: -36..0 dB in 0.28125 dB steps, or
-        // -oneios-audio-curve-db..0 in depth/128 dB steps when the curve is deeper, or -64..0 in 0.5 dB steps.
-        const int32_t depth = oneios_audio_curve ? int32_t(oneios_audio_curve_db) : 64;   // oneios-audio-curve-db
-        setNumber(range, "start db value", uint64_t(int64_t(-depth) * (int64_t(1) << 32)), 64);
+        // OneiOS (fix-audio-curve): -36..0 dB in 0.28125 dB steps (the curve's ends), or -64..0 in 0.5 dB steps.
+        setNumber(range, "start db value", uint64_t(int64_t(oneios_audio_curve ? -36 : -64) * (int64_t(1) << 32)), 64);
         setNumber(range, "integer steps", OneiosVolumeSteps);
-        setNumber(range, "db per step", uint64_t(depth) * (uint64_t(1) << 32) / OneiosVolumeSteps, 64);
+        setNumber(range, "db per step", oneios_audio_curve ? uint64_t(0x48000000) : uint64_t(1) << 31, 64);
         map->setObject(range);
         c->setObject("range map", map);
         list->setObject(c);
@@ -601,8 +580,8 @@ void oneiosMicGain(int16_t *s, uint32_t n) {
         if (!device->isInput) {   // OneiOS (fix-audio-volume-set): the Speaker's volume in the list form too
             if (!device->speakerEngine() || in[0] != OneiosVolumeID || a->structureInputSize < 8) return kIOReturnBadArgument;
             const uint32_t v = device->oneiosSetVolume(in[1], this);
-            if (uint32_t *out = static_cast<uint32_t *>(a->structureOutput)) {
-                out[0] = v;
+            if (a->structureOutput && a->structureOutputSize >= sizeof(uint32_t)) {
+                static_cast<uint32_t *>(a->structureOutput)[0] = v;
                 a->structureOutputSize = 4;
             }
             return kIOReturnSuccess;

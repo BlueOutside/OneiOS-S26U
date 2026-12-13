@@ -4,6 +4,10 @@
 
 - [OneOS app](https://github.com/akshaynexus/OneOS/commit/2f859b5b) streams verified private ZIP uploads.
   Local exports have no default size cap. Tracker uploads allow 100 MB compressed and 256 MiB expanded.
+- The app pin includes clearer tracker errors, a 180-second upload read timeout, and a send-without-logs
+  option for reports with notes when an older runtime refuses the selected log. [OneOS report fix](https://github.com/akshaynexus/OneOS/commit/ad1be88a255307fe536e084815476d36aac322d8)
+- The runtime trims sensor string padding at the source and removes stray NUL bytes from existing UTF-8 session
+  logs before redaction. [OneiOS runtime fix](https://github.com/akshaynexus/OneiOS/pull/276)
 - [Tracker](https://github.com/akshaynexus/iOSOnAnd/commit/3d86c8a) shows admins up to 300 samples per
   opt-in session series and a fault breakdown. Public responses keep aggregate metrics.
 - Host-tested with the Android model and debug build, Rust log and serve tests, and local tracker API tests.
@@ -235,8 +239,9 @@ package). `oneios-tool build package` runs `runtime/package/elf-check.sh` on the
 it on its own stage, and fails when the check does) and before the manifest: every NEEDED library of every dynamic arm64 ELF file
 (`bin/liboneios-display.so`, `bin/oneios-audio`, `bin/oneios-camera`, `bin/camctl`) must be one of the NDK's API 30
 stubs or a library in the package, and every undefined symbol must be defined by one of the file's NEEDED libraries
-([building.md](building.md) section 4 has the rule, the check and its tests). The refusal names the file, the symbol
-and the library that has it:
+([building.md](building.md) section 4 has the rule, the check and its tests). The host tests also verify that
+`bin/oneios-drm-blit` uses `/system/bin/linker64`, reading the full program header before matching the interpreter.
+The package refusal names the file, the symbol and the library that has it:
 
 ```
 bin/liboneios-display.so: symbol ANativeWindow_getBuffersDataSpace is in none of its NEEDED libraries (NEEDED: libandroid.so, libm.so, libdl.so, libc.so); it is in libnativewindow.so

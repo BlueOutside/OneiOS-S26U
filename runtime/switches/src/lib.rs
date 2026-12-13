@@ -1098,6 +1098,7 @@ pub const KEYS: &[Key] = &[
     flag("s26-gpu-refresh-budget"),
     flag("s26-gpu-blob-prep"),
     flag("s24-motion-coalesce"),
+    flag("motion-coalesce"),
     flag("gpu-frame-offload"),
     flag("task-trim-pacing"),
     int("ram-tasks-awake", 0, 4096),

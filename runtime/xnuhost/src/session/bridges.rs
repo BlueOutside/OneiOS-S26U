@@ -802,13 +802,8 @@ fn native_cellular_host(host: &str, facts: &HostFacts) -> bool {
                 && facts.device == "m1q"
                 && facts.soc_model.eq_ignore_ascii_case("SM8850")
         }
-        // The S26 Ultra (SM-S948B, m3q, SM8850): the same SoC, platform and QMI services as galaxy-s26 (NAS=69,
-        // VOICE=68, WMS=76, WDS=175, Samsung AIDL call audio), so it is opted in the same way. Read on the SM-S948B of
-        // 2026-12-11: ro.product.model=SM-S948B, ro.product.device=m3q, ro.soc.model=SM8850, Android 17. The prefix is
-        // seven bytes, as for SM-S938/SM-S942, so the carrier siblings (SM-S948U, SM-S948U1, SM-S948W, SM-S948N,
-        // SM-S9480) match by model and are then held to the same board and chip.
         "galaxy-s26-ultra" => {
-            facts.model.as_bytes().get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"SM-S948"))
+            facts.model.eq_ignore_ascii_case("SM-S948B")
                 && facts.device == "m3q"
                 && facts.soc_model.eq_ignore_ascii_case("SM8850")
         }
@@ -828,7 +823,7 @@ pub(super) fn native_cellular_host_status(config: &Config) -> Result<(), &'stati
         .as_ref()
         .is_some_and(|host| hw::host_read("", "").is_ok_and(|facts| native_cellular_host(host.0.name, &facts)));
     if !supported_host {
-        return Err("requires a matched SM-S928B, S25 Ultra, S26 (SM-S942) or S26 Ultra (SM-S948)");
+        return Err("requires a matched SM-S928B, S25 Ultra, S26 (SM-S942), or S26 Ultra (SM-S948B)");
     }
     let android_17 = std::process::Command::new("getprop")
         .arg("ro.build.version.release")
@@ -1043,7 +1038,7 @@ impl Bridges {
         let native_args = if self.native_cellular_candidate {
             match native_cellular_args(&config.boot_args) {
                 Some(args) => Some(args),
-                None if config.native_cellular == Some(true) => return Err(BootFailed),
+                None if config.native_cellular_request() == Some(true) => return Err(BootFailed),
                 None => None,
             }
         } else {
@@ -1056,34 +1051,21 @@ impl Bridges {
                     Ok(cellular) => {
                         self.cellular = Some(cellular);
                         machine.native_cellular = true;
-                        // The ADT's /baseband: the S26 Ultra is the board this is being brought up on, so it gets
-                        // Apple's own node property for property (loader machine.rs `baseband_apple_node`); the S24
-                        // and S25 Ultra keep the four-property node they have booted with until a boot shows this one
-                        // is right. launchd's `_LimitLoadToDeviceTree baseband` is what either node is for.
-                        machine.baseband_apple_node =
-                            config.host.as_ref().is_some_and(|host| host.0.name == "galaxy-s26-ultra");
-                        logi!(
-                            "cellular: ADT /baseband: {}",
-                            if machine.baseband_apple_node {
-                                "Apple's V54AP node (class 3, imeisv 14, 15 properties)"
-                            } else {
-                                "the four-property node (class 3, imeisv 13)"
-                            }
-                        );
+                        machine.s26_baseband_node = config.s26_ultra_cellular_profile();
                         config.boot_args = args;
                         config.wifi_cell_if_no_wifi = Some(false);
                         logi!("cellular: native modem bridge enabled");
                     }
                     Err(e) => {
                         loge!("cellular: could not start modem worker: {e}");
-                        if config.native_cellular == Some(true) {
+                        if config.native_cellular_request() == Some(true) {
                             return Err(BootFailed);
                         }
                     }
                 }
                 slots.add(DeviceKind::Bridge);
                 true
-            } else if config.native_cellular == Some(true) {
+            } else if config.native_cellular_request() == Some(true) {
                 return Err(BootFailed);
             } else {
                 false
@@ -1577,24 +1559,20 @@ mod tests {
         facts.device = "m1q".into();
         facts.soc_model = "s5e9965".into();
         assert!(!native_cellular_host("galaxy-s26", &facts));
-        // The S26 Ultra: SM-S948*, m3q, SM8850, and nothing looser.
+        assert!(!native_cellular_host("", &facts));
         facts.model = "SM-S948B".into();
         facts.device = "m3q".into();
         facts.soc_model = "SM8850".into();
         assert!(native_cellular_host("galaxy-s26-ultra", &facts));
         assert!(!native_cellular_host("galaxy-s26", &facts));
-        assert!(!native_cellular_host("galaxy-s25-ultra", &facts));
-        facts.model = "SM-S948U1".into();
-        assert!(native_cellular_host("galaxy-s26-ultra", &facts));
+        facts.model = "SM-S948U".into();
+        assert!(!native_cellular_host("galaxy-s26-ultra", &facts));
+        facts.model = "SM-S948B".into();
         facts.device = "m1q".into();
         assert!(!native_cellular_host("galaxy-s26-ultra", &facts));
         facts.device = "m3q".into();
         facts.soc_model = "SM8750".into();
         assert!(!native_cellular_host("galaxy-s26-ultra", &facts));
-        facts.soc_model = "SM8850".into();
-        facts.model = "SM-S947B".into();
-        assert!(!native_cellular_host("galaxy-s26-ultra", &facts));
-        assert!(!native_cellular_host("", &facts));
     }
 
     #[test]

@@ -528,3 +528,16 @@ fn a_light_stream_of_many_floats_says_so() {
         log.texts()
     );
 }
+
+#[test]
+fn hub_strings_lose_their_nul_padding() {
+    // The S24 Ultra's SSC names its light "STK33F11 Light\0" and vendor "Sensortek\0": printed as is, those NULs made
+    // every xnuhost.log binary to the tracker's redaction ("cannot be safely redacted as a distinct UTF-8 log").
+    assert_eq!(sns::c_text(b"STK33F11 Light\0"), "STK33F11 Light");
+    assert_eq!(sns::c_text(b"Sensortek\0\0\0\0"), "Sensortek");
+    assert_eq!(sns::c_text(b"lsm6dsv"), "lsm6dsv");
+    assert_eq!(sns::c_text(b"\0junk"), "");
+    // A padded data type still matches the lookup's.
+    let p = Writer::new().string(1, "accel\0").done();
+    assert_eq!(sns::suid_event(&p).unwrap().0, "accel");
+}
