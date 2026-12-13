@@ -66,6 +66,10 @@ constexpr uint32_t kMessageControlEvent = 0xe3ff8100;     // libIOABP: IOABPCont
 constexpr uint32_t kMessageInterfaceEvent = 0xe3ff8101;    // IOABPClass::notificationCallback's
 constexpr uint32_t kStageAMSS = 3;                        // GUESS: the control service's `bootstage` for mission mode; user space only
                                                           // asks "< 2" (TelephonyBasebandControllerIsBootStageDownABP)
+/// The highest stage the control service publishes (`bootstage` and the state event's argument), lowered by
+/// `oneios-bb-stage=N` for a boot that wants to see what the guest does with an earlier modem: with N < 2 the guest's
+/// controller reads the baseband as down. Unset it is kStageAMSS, which is what every boot before this one published.
+static uint32_t gStageMax = kStageAMSS;
 // kMaxQueue: frames from the host that wait for CommCenter's next read. The proxy hands each of the modem's indications to
 // every client that shares its endpoint, so one NAS indication at the start is 17 frames, and four of them came within
 // 3 ms of each other (S25 Ultra, 2026-11-17 14:37): 64 waiting frames overflowed, a CTL answer (Get Client ID, txid 80)
@@ -1136,8 +1140,8 @@ void from_host(void *, uint16_t type, const uint8_t *payload, uint32_t length)
         // libTelephonyBasebandDynamic waits for before it opens a pipe. A stage that does not change still says nothing.
         if (gControl != nullptr && state.stage != before) {
             BB_LOG("baseband state: stage %u (was %u), link %u: bootstage %u and event 0xe3ff8001 to the clients\n",
-                state.stage, before, state.link, state.stage ? kStageAMSS : 0);
-            static_cast<AppleBasebandPCIControl *>(gControl)->setStage(state.stage ? kStageAMSS : 0);
+                state.stage, before, state.link, state.stage ? (state.stage < gStageMax ? state.stage : gStageMax) : 0);
+            static_cast<AppleBasebandPCIControl *>(gControl)->setStage(state.stage ? (state.stage < gStageMax ? state.stage : gStageMax) : 0);
             static_cast<AppleBasebandPCIControl *>(gControl)->event(0, state.stage, state.link);
         }
     } else {
@@ -1238,7 +1242,7 @@ void start_thread(void *, wait_result_t)
         gControl = nullptr;
         return;
     }
-    static_cast<AppleBasebandPCIControl *>(gControl)->setStage(kStageAMSS);
+    static_cast<AppleBasebandPCIControl *>(gControl)->setStage(gStageMax);
     unsigned made = 0;
     for (const IfRow &row : kInterfaces) {
         if (row.boot) {
@@ -1291,6 +1295,13 @@ oneios_baseband_start(void)
         return;
     }
     tried = true;
+    // The stage experiment: oneios-bb-stage=N publishes at most N, so a boot can watch what the guest's controller does
+    // with a modem it reads as earlier than mission mode. Above kStageAMSS or absent, nothing changes.
+    uint32_t stage = kStageAMSS;
+    if (PE_parse_boot_argn("oneios-bb-stage", &stage, sizeof(stage)) && stage < kStageAMSS) {
+        gStageMax = stage;
+        BB_LOG("oneios-bb-stage=%u: the control service publishes at most stage %u this boot\n", stage, gStageMax);
+    }
     thread_t thread;
     if (kernel_thread_start(start_thread, nullptr, &thread) == KERN_SUCCESS) {
         thread_deallocate(thread);
